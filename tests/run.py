@@ -18,7 +18,7 @@ TEST_TIMEOUT = 10
 # development package they cannot build, so they are skipped up front
 # instead of failing the core group (see tests/run_all.py groups).
 SDL_TESTS = {"browser_controller_import", "browser_hit_test", "browser_links",
-             "browser_navigation_state", "browser_scroll"}
+             "browser_navigation_state", "browser_scroll", "browser_tabs"}
 
 def sdl2_available():
     pkg_config = shutil.which("pkg-config")

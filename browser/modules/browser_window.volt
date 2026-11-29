@@ -396,6 +396,12 @@ unsafe fn browser_toolbar_action(c: ptr<BrowserControls>, page: ptr<BrowserPage>
     while i <= CHROME_HOME:
         if chrome_nav_enabled(c, i) and browser_rect_contains(chrome_nav(i), x, y): return i
         i += 1
+    if c.tab_count > 1:
+        if browser_rect_contains(chrome_tab_plus(c), x, y): return CHROME_TAB_NEW
+        let tab: i64 = 0
+        while tab < c.tab_count:
+            if browser_rect_contains(chrome_tab_chip(c, tab), x, y): return CHROME_TAB_BASE + tab
+            tab += 1
     return 0
 
 unsafe fn browser_is_youtube_check(page: ptr<BrowserPage>, href: string) -> bool:
@@ -555,6 +561,7 @@ unsafe fn browser_handle_click(c: ptr<BrowserControls>, controller: ptr<BrowserN
     let y: i64 = event.mouse_y
     let page: ptr<BrowserPage> = controller.active_page
     let action: i64 = browser_toolbar_action(c, page, x, y)
+    if action >= CHROME_TAB_NEW: return false
     if action == CHROME_HISTORY:
         browser_toggle_history(c, page)
         return true
@@ -692,6 +699,7 @@ unsafe fn browser_draw_frame(renderer: ptr<char>, canvas: ptr<BrowserCanvas>, co
         let painted: i64 = browser_draw_page(canvas, c, controller)
         if painted < 0: return painted
     chrome_draw_toolbar(canvas, c, page)
+    chrome_draw_tabs(canvas, c)
     chrome_draw_status(canvas, c, page)
     chrome_draw_history(canvas, c)
     return browser_canvas_present(canvas, renderer)
@@ -715,6 +723,10 @@ unsafe fn browser_controls_init(c: ptr<BrowserControls>, page: ptr<BrowserPage>,
     c.hover_url[0] = 0 as char
     c.hover_action = 0
     c.page_dirty = true
+    c.tab_count = 1
+    c.tab_current = 0
+    c.tab_slots[0] = 0
+    c.tab_titles[0][0] = 0 as char
     browser_reset_address(c, page.url)
     browser_set_title(c, page)
 
@@ -816,6 +828,324 @@ unsafe fn browser_run_window(controller: ptr<BrowserNavigationController>, initi
         if dirty:
             browser_cursor(&c, hand, text_cursor)
             if browser_draw_frame(renderer, &canvas, controller, &c) < 0: return 1
+        elif events.event_count == 0:
+            sdl_delay(16)
+    return 0
+
+# Independent tab state. Each opened slot owns its DOM, layout, scroll position,
+# history and navigation controller, so switching tabs never reuses another
+# tab's document.
+struct BrowserTab:
+    page: BrowserPage
+    candidate_page: BrowserPage
+    buffer: ByteBuffer
+    candidate_buffer: ByteBuffer
+    pixels: ptr<u32>
+    candidate_pixels: ptr<u32>
+    scroll: PaintScrollState
+    controller: BrowserNavigationController
+    controls: BrowserControls
+    opened: bool
+
+struct BrowserSession:
+    tabs: ptr<BrowserTab>
+    count: i64
+    current: i64
+    scripts: bool
+    visual: bool
+    width: i64
+    height: i64
+
+unsafe fn browser_session_new(scripts: bool, visual: bool) -> ptr<BrowserSession>:
+    let session: ptr<BrowserSession> = mmap(sizeof(BrowserSession)) as ptr<BrowserSession>
+    if (session as i64) <= 0: return 0 as ptr<BrowserSession>
+    session.tabs = mmap(CHROME_TAB_LIMIT * sizeof(BrowserTab)) as ptr<BrowserTab>
+    if (session.tabs as i64) <= 0:
+        munmap(session as ptr<char>, sizeof(BrowserSession))
+        return 0 as ptr<BrowserSession>
+    session.count = 0
+    session.current = 0
+    session.scripts = scripts
+    session.visual = visual
+    session.width = CHROME_START_WIDTH
+    session.height = CHROME_START_HEIGHT
+    let i: i64 = 0
+    while i < CHROME_TAB_LIMIT:
+        session.tabs[i].opened = false
+        i += 1
+    return session
+
+unsafe fn browser_tab_bind(tab: ptr<BrowserTab>):
+    tab.page.url = (&tab.page.address[0]) as string
+    tab.page.source_buffer = &tab.buffer
+    tab.candidate_page.url = (&tab.candidate_page.address[0]) as string
+    tab.candidate_page.source_buffer = &tab.candidate_buffer
+    tab.controller.active_page = &tab.page
+    tab.controller.candidate_page = &tab.candidate_page
+    tab.controller.active_buffer = &tab.buffer
+    tab.controller.candidate_buffer = &tab.candidate_buffer
+    tab.controller.active_pixels = tab.pixels
+    tab.controller.candidate_pixels = tab.candidate_pixels
+    tab.controller.scroll = &tab.scroll
+    tab.controller.renderer = 0 as ptr<char>
+    tab.controller.request_count = 0
+    tab.controller.present_count = 0
+    tab.controller.draw_presented = false
+
+unsafe fn browser_tab_open(session: ptr<BrowserSession>, url: string) -> i64:
+    if session.count >= CHROME_TAB_LIMIT: return -90
+    let slot: i64 = 0
+    while slot < CHROME_TAB_LIMIT and session.tabs[slot].opened: slot += 1
+    if slot >= CHROME_TAB_LIMIT: return -90
+    let tab: ptr<BrowserTab> = &session.tabs[slot]
+    tab.page.scripts_enabled = session.scripts
+    tab.page.visual = session.visual
+    tab.page.source = ""
+    tab.page.resource_length = 0
+    tab.page.address[0] = 0 as char
+    tab.page.storage = browser_page_allocate(&tab.page)
+    if tab.page.storage == (0 as ptr<BrowserPageStorage>): return -12
+    tab.candidate_page.scripts_enabled = session.scripts
+    tab.candidate_page.visual = session.visual
+    tab.candidate_page.source = ""
+    tab.candidate_page.resource_length = 0
+    tab.candidate_page.address[0] = 0 as char
+    tab.candidate_page.storage = browser_page_allocate(&tab.candidate_page)
+    if tab.candidate_page.storage == (0 as ptr<BrowserPageStorage>):
+        browser_page_free(tab.page.storage)
+        return -12
+    bytes_init(&tab.buffer)
+    bytes_init(&tab.candidate_buffer)
+    let pixels: i64 = BROWSER_CONTROLLER_WIDTH * BROWSER_CONTROLLER_HEIGHT
+    tab.pixels = mmap(pixels * sizeof(u32)) as ptr<u32>
+    if (tab.pixels as i64) <= 0:
+        browser_page_free(tab.candidate_page.storage)
+        browser_page_free(tab.page.storage)
+        bytes_free(&tab.candidate_buffer)
+        bytes_free(&tab.buffer)
+        return -12
+    tab.candidate_pixels = mmap(pixels * sizeof(u32)) as ptr<u32>
+    if (tab.candidate_pixels as i64) <= 0:
+        munmap(tab.pixels as ptr<char>, pixels * sizeof(u32))
+        browser_page_free(tab.candidate_page.storage)
+        browser_page_free(tab.page.storage)
+        bytes_free(&tab.candidate_buffer)
+        bytes_free(&tab.buffer)
+        return -12
+    tab.scroll = PaintScrollState(0, 0)
+    browser_tab_bind(tab)
+    let status: i64 = browser_controller_navigate_url(&tab.controller, url)
+    if status < 0:
+        munmap(tab.candidate_pixels as ptr<char>, pixels * sizeof(u32))
+        munmap(tab.pixels as ptr<char>, pixels * sizeof(u32))
+        browser_page_free(tab.candidate_page.storage)
+        browser_page_free(tab.page.storage)
+        bytes_free(&tab.candidate_buffer)
+        bytes_free(&tab.buffer)
+        return status
+    browser_controls_init(&tab.controls, &tab.page, session.width, session.height)
+    tab.opened = true
+    session.count += 1
+    return slot
+
+unsafe fn browser_tab_release(session: ptr<BrowserSession>, slot: i64):
+    let tab: ptr<BrowserTab> = &session.tabs[slot]
+    if not tab.opened: return
+    browser_load_job_abandon(tab.controls.job)
+    tab.controls.job = 0 as ptr<BrowserLoadJob>
+    let pixels: i64 = BROWSER_CONTROLLER_WIDTH * BROWSER_CONTROLLER_HEIGHT
+    browser_page_free(tab.page.storage)
+    browser_page_free(tab.candidate_page.storage)
+    tab.page.storage = 0 as ptr<BrowserPageStorage>
+    tab.candidate_page.storage = 0 as ptr<BrowserPageStorage>
+    bytes_free(&tab.buffer)
+    bytes_free(&tab.candidate_buffer)
+    if (tab.pixels as i64) > 0: munmap(tab.pixels as ptr<char>, pixels * sizeof(u32))
+    if (tab.candidate_pixels as i64) > 0: munmap(tab.candidate_pixels as ptr<char>, pixels * sizeof(u32))
+    tab.pixels = 0 as ptr<u32>
+    tab.candidate_pixels = 0 as ptr<u32>
+    tab.opened = false
+    session.count -= 1
+
+unsafe fn browser_session_select(session: ptr<BrowserSession>, slot: i64) -> bool:
+    if slot < 0 or slot >= CHROME_TAB_LIMIT: return false
+    if not session.tabs[slot].opened or slot == session.current: return false
+    session.current = slot
+    let tab: ptr<BrowserTab> = &session.tabs[slot]
+    tab.controls.width = session.width
+    tab.controls.height = session.height
+    browser_fit_page(&tab.controls, &tab.controller, tab.controls.zoom, false)
+    tab.controls.page_dirty = true
+    return true
+
+unsafe fn browser_copy_label(destination: ptr<char>, source: string):
+    let bytes: ptr<char> = source as ptr<char>
+    let i: i64 = 0
+    while i < 63 and bytes[i] != 0 as char:
+        destination[i] = bytes[i]
+        i += 1
+    destination[i] = 0 as char
+
+unsafe fn browser_session_sync(session: ptr<BrowserSession>):
+    let tab: ptr<BrowserTab> = &session.tabs[session.current]
+    let c: ptr<BrowserControls> = &tab.controls
+    let i: i64 = 0
+    let n: i64 = 0
+    while i < CHROME_TAB_LIMIT:
+        if session.tabs[i].opened:
+            c.tab_slots[n] = i
+            browser_copy_label(&c.tab_titles[n][0], (&session.tabs[i].controls.title[0]) as string)
+            n += 1
+        i += 1
+    c.tab_count = n
+    c.tab_current = session.current
+
+unsafe fn browser_session_close_current(session: ptr<BrowserSession>) -> bool:
+    if session.count <= 1: return false
+    let removed: i64 = session.current
+    browser_tab_release(session, removed)
+    let cursor: i64 = removed
+    let step: i64 = 0
+    while step < CHROME_TAB_LIMIT and not session.tabs[cursor].opened:
+        cursor = (cursor + 1) % CHROME_TAB_LIMIT
+        step += 1
+    session.current = cursor
+    let tab: ptr<BrowserTab> = &session.tabs[session.current]
+    tab.controls.width = session.width
+    tab.controls.height = session.height
+    browser_fit_page(&tab.controls, &tab.controller, tab.controls.zoom, false)
+    tab.controls.page_dirty = true
+    return true
+
+unsafe fn browser_session_cycle(session: ptr<BrowserSession>, backwards: bool) -> bool:
+    let step: i64 = 1
+    if backwards: step = CHROME_TAB_LIMIT - 1
+    let cursor: i64 = session.current
+    let i: i64 = 0
+    while i < CHROME_TAB_LIMIT:
+        cursor = (cursor + step) % CHROME_TAB_LIMIT
+        if session.tabs[cursor].opened and cursor != session.current:
+            return browser_session_select(session, cursor)
+        i += 1
+    return false
+
+unsafe fn browser_session_key(session: ptr<BrowserSession>, key: i64, shift: bool) -> bool:
+    if key == SDL_KEY_NEW_TAB:
+        let slot: i64 = browser_tab_open(session, "about:home")
+        if slot < 0: return false
+        session.current = slot
+        return true
+    if key == SDL_KEY_CLOSE_TAB: return browser_session_close_current(session)
+    if key == SDL_KEY_NEXT_TAB: return browser_session_cycle(session, shift)
+    if key <= SDL_KEY_TAB_DIGIT_BASE and key > SDL_KEY_TAB_DIGIT_BASE - CHROME_TAB_LIMIT:
+        let ordinal: i64 = SDL_KEY_TAB_DIGIT_BASE - key
+        let tab: ptr<BrowserTab> = &session.tabs[session.current]
+        if ordinal < tab.controls.tab_count: return browser_session_select(session, tab.controls.tab_slots[ordinal])
+    return false
+
+unsafe fn browser_session_tab_click(session: ptr<BrowserSession>, x: i64, y: i64) -> i64:
+    let tab: ptr<BrowserTab> = &session.tabs[session.current]
+    let c: ptr<BrowserControls> = &tab.controls
+    if c.tab_count <= 1: return 0
+    if browser_rect_contains(chrome_tab_plus(c), x, y): return -1
+    let i: i64 = 0
+    while i < c.tab_count:
+        if browser_rect_contains(chrome_tab_chip(c, i), x, y): return c.tab_slots[i]
+        i += 1
+    return -2
+
+unsafe fn browser_session_handle_events(session: ptr<BrowserSession>, events: ptr<SdlInputSummary>) -> bool:
+    let changed: bool = false
+    let i: i64 = 0
+    while i < events.event_count:
+        let event: SdlInputEvent = events.events[i]
+        if event.kind == SDL_INPUT_EVENT_BUTTON and event.button == SDL_BUTTON_LEFT:
+            let hit: i64 = browser_session_tab_click(session, event.mouse_x, event.mouse_y)
+            if hit == -1:
+                let slot: i64 = browser_tab_open(session, "about:home")
+                if slot >= 0:
+                    session.current = slot
+                    changed = true
+            elif hit >= 0:
+                if browser_session_select(session, hit): changed = true
+        elif event.kind == SDL_INPUT_EVENT_KEY:
+            if browser_session_key(session, event.key, event.button != 0): changed = true
+        i += 1
+    return changed
+
+unsafe fn browser_session_free(session: ptr<BrowserSession>):
+    if session == (0 as ptr<BrowserSession>): return
+    let i: i64 = 0
+    while i < CHROME_TAB_LIMIT:
+        if session.tabs[i].opened: browser_tab_release(session, i)
+        i += 1
+    munmap(session.tabs as ptr<char>, CHROME_TAB_LIMIT * sizeof(BrowserTab))
+    munmap(session as ptr<char>, sizeof(BrowserSession))
+
+unsafe fn browser_session_stop_jobs(session: ptr<BrowserSession>):
+    let i: i64 = 0
+    while i < CHROME_TAB_LIMIT:
+        if session.tabs[i].opened:
+            browser_load_job_abandon(session.tabs[i].controls.job)
+            session.tabs[i].controls.job = 0 as ptr<BrowserLoadJob>
+        i += 1
+
+unsafe fn browser_run_session(session: ptr<BrowserSession>, initial: string) -> i64:
+    if sdl_init() != 0: return 1
+    defer sdl_quit()
+    defer browser_session_stop_jobs(session)
+    let window: ptr<char> = sdl_window_with_flags("Браузер VOLT", CHROME_START_WIDTH, CHROME_START_HEIGHT, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE)
+    if window == (0 as ptr<char>): return 1
+    defer sdl_window_destroy(window)
+    SDL_SetWindowMinimumSize(window, CHROME_MIN_WIDTH as i32, CHROME_MIN_HEIGHT as i32)
+    SDL_SetWindowMaximumSize(window, CHROME_MAX_WIDTH as i32, CHROME_MAX_HEIGHT as i32)
+    let renderer: ptr<char> = sdl_renderer_create(window)
+    if renderer == (0 as ptr<char>): return 1
+    defer sdl_renderer_destroy(renderer)
+    let canvas: BrowserCanvas
+    defer browser_canvas_free(&canvas)
+    let hand: ptr<char> = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND)
+    let text_cursor: ptr<char> = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_IBEAM)
+    defer browser_free_cursors(hand, text_cursor)
+    defer sdl_text_input_stop()
+    sdl_text_input_stop()
+    let active: ptr<BrowserTab> = &session.tabs[session.current]
+    if browser_resize(window, renderer, &canvas, &active.controls, &active.controller) < 0: return 1
+    session.width = active.controls.width
+    session.height = active.controls.height
+    browser_session_sync(session)
+    if initial != "about:home": browser_queue_address(&active.controls, initial, 0, -1)
+    if browser_draw_frame(renderer, &canvas, &active.controller, &active.controls) < 0: return 1
+    while true:
+        browser_js_reap()
+        let events: SdlInputSummary = sdl_poll_events()
+        if events.quit: return 0
+        let tab: ptr<BrowserTab> = &session.tabs[session.current]
+        let handled: i64 = browser_dispatch_batch(window, renderer, &canvas, &tab.controls, &tab.controller, &events)
+        if handled < 0: return 1
+        let dirty: bool = handled > 0
+        if browser_session_handle_events(session, &events):
+            browser_session_sync(session)
+            dirty = true
+        let current: ptr<BrowserTab> = &session.tabs[session.current]
+        if current.controls.width != session.width or current.controls.height != session.height:
+            session.width = current.controls.width
+            session.height = current.controls.height
+        if browser_poll_script_click(&current.controls, &current.controller): dirty = true
+        if current.controls.pending:
+            if current.controls.job == (0 as ptr<BrowserLoadJob>):
+                browser_start_load(&current.controls, &current.controller)
+                browser_hover(&current.controls, &current.controller, current.controls.pointer_x, current.controls.pointer_y)
+                dirty = true
+            elif browser_poll_load(&current.controls, &current.controller): dirty = true
+            if not current.controls.pending: SDL_SetWindowTitle(window, &current.controls.title[0])
+        if current.controller.active_page.visual and browser_video_poll(&current.controller.active_page.storage.visual.video):
+            current.controls.page_dirty = true
+            dirty = true
+        if dirty:
+            browser_cursor(&current.controls, hand, text_cursor)
+            browser_session_sync(session)
+            if browser_draw_frame(renderer, &canvas, &current.controller, &current.controls) < 0: return 1
         elif events.event_count == 0:
             sdl_delay(16)
     return 0

@@ -36,6 +36,10 @@ const CHROME_SHORTCUT: i64 = 10
 const CHROME_STOP: i64 = 11
 const CHROME_VIDEO: i64 = 12
 const CHROME_YOUTUBE_CHECK: i64 = 13
+const CHROME_TAB_NEW: i64 = 100
+const CHROME_TAB_BASE: i64 = 200
+const CHROME_TAB_H: i64 = 30
+const CHROME_TAB_LIMIT: i64 = 8
 
 struct BrowserControls:
     history: BrowserHistory
@@ -67,9 +71,28 @@ struct BrowserControls:
     script_click: BrowserJsClick
     script_owner: ptr<BrowserPageStorage>
     script_href: [8193]char
+    tab_slots: [8]i64
+    tab_titles: [8][64]char
+    tab_count: i64
+    tab_current: i64
+
+unsafe fn chrome_foot(c: ptr<BrowserControls>) -> i64:
+    if c.tab_count > 1: return CHROME_FOOT + CHROME_TAB_H
+    return CHROME_FOOT
 
 unsafe fn chrome_panel(c: ptr<BrowserControls>) -> BrowserRect:
-    return BrowserRect(12, CHROME_TOP, c.width - 24, c.height - CHROME_TOP - CHROME_FOOT)
+    return BrowserRect(12, CHROME_TOP, c.width - 24, c.height - CHROME_TOP - chrome_foot(c))
+
+unsafe fn chrome_tab_bar(c: ptr<BrowserControls>) -> BrowserRect:
+    return BrowserRect(0, c.height - chrome_foot(c), c.width, CHROME_TAB_H)
+
+unsafe fn chrome_tab_chip(c: ptr<BrowserControls>, ordinal: i64) -> BrowserRect:
+    let y: i64 = c.height - chrome_foot(c) + 4
+    return BrowserRect(12 + ordinal * 134, y, 128, CHROME_TAB_H - 8)
+
+unsafe fn chrome_tab_plus(c: ptr<BrowserControls>) -> BrowserRect:
+    let y: i64 = c.height - chrome_foot(c) + 4
+    return BrowserRect(12 + c.tab_count * 134, y, 30, CHROME_TAB_H - 8)
 
 unsafe fn chrome_page(c: ptr<BrowserControls>) -> BrowserRect:
     let panel: BrowserRect = chrome_panel(c)
@@ -110,7 +133,7 @@ unsafe fn chrome_retry_button(c: ptr<BrowserControls>) -> BrowserRect:
     return BrowserRect(c.width - 184, c.height - 29, 96, 24)
 
 unsafe fn chrome_history_rows(c: ptr<BrowserControls>) -> i64:
-    return max(1, min(c.history.count, min(8, (c.height - CHROME_TOP - CHROME_FOOT - 62) / 39)))
+    return max(1, min(c.history.count, min(8, (c.height - CHROME_TOP - chrome_foot(c) - 62) / 39)))
 
 unsafe fn chrome_history_panel(c: ptr<BrowserControls>) -> BrowserRect:
     let width: i64 = min(400, c.width - 32)
@@ -367,7 +390,7 @@ unsafe fn chrome_draw_home(canvas: ptr<BrowserCanvas>, c: ptr<BrowserControls>):
 
 unsafe fn chrome_draw_status(canvas: ptr<BrowserCanvas>, c: ptr<BrowserControls>, page: ptr<BrowserPage>):
     let cr: ptr<char> = canvas.cr
-    let text: string = "Ctrl+L — адрес · Ctrl+H — история · F5 — обновить"
+    let text: string = "Ctrl+L — адрес · Ctrl+H — история · Ctrl+T — вкладка · F5 — обновить"
     let state_color: i64 = CHROME_MUTED
     let dot: i64 = CHROME_ACCENT
     let width: i64 = c.width - 116
@@ -412,6 +435,31 @@ unsafe fn chrome_draw_status(canvas: ptr<BrowserCanvas>, c: ptr<BrowserControls>
         if c.zoom == 1: label = "100%"
         elif c.zoom == 3: label = "300%"
         chrome_label(canvas, label, BrowserLabel(zoom.x + 13, zoom.y + 3, 45, 12, 650, CHROME_TEXT))
+
+unsafe fn chrome_draw_tabs(canvas: ptr<BrowserCanvas>, c: ptr<BrowserControls>):
+    if c.tab_count <= 1: return
+    let cr: ptr<char> = canvas.cr
+    let bar: BrowserRect = chrome_tab_bar(c)
+    chrome_box(cr, bar, 0, CHROME_BAR, -1)
+    chrome_box(cr, BrowserRect(0, bar.y, c.width, 1), 0, CHROME_BORDER, -1)
+    let i: i64 = 0
+    while i < c.tab_count:
+        let chip: BrowserRect = chrome_tab_chip(c, i)
+        let active: bool = c.tab_slots[i] == c.tab_current
+        let fill: i64 = CHROME_PANEL
+        if active: fill = CHROME_FIELD
+        chrome_box(cr, chip, 7, fill, CHROME_BORDER)
+        if active: chrome_box(cr, BrowserRect(chip.x + 10, chip.y, chip.w - 20, 2), 0, CHROME_ACCENT, -1)
+        let title: string = (&c.tab_titles[i][0]) as string
+        if title == "": title = "Новая вкладка"
+        let color: i64 = CHROME_MUTED
+        if active: color = CHROME_TEXT
+        chrome_label(canvas, title, BrowserLabel(chip.x + 12, chip.y + 6, chip.w - 24, 12, 500, color))
+        i += 1
+    let plus: BrowserRect = chrome_tab_plus(c)
+    chrome_box(cr, plus, 7, CHROME_PANEL, CHROME_BORDER)
+    chrome_box(cr, BrowserRect(plus.x + 9, plus.y + plus.h / 2 - 1, 12, 2), 0, CHROME_MUTED, -1)
+    chrome_box(cr, BrowserRect(plus.x + 14, plus.y + plus.h / 2 - 6, 2, 12), 0, CHROME_MUTED, -1)
 
 unsafe fn chrome_draw_history(canvas: ptr<BrowserCanvas>, c: ptr<BrowserControls>):
     if not c.history_open: return

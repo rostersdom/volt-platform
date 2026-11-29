@@ -77,6 +77,10 @@ const SDL_KEY_RELOAD: i64 = -1009
 const SDL_KEY_ZOOM_IN: i64 = -1010
 const SDL_KEY_ZOOM_OUT: i64 = -1011
 const SDL_KEY_ZOOM_RESET: i64 = -1012
+const SDL_KEY_NEW_TAB: i64 = -1013
+const SDL_KEY_CLOSE_TAB: i64 = -1014
+const SDL_KEY_NEXT_TAB: i64 = -1015
+const SDL_KEY_TAB_DIGIT_BASE: i64 = -1020
 const SDL_INPUT_EVENT_NONE: i64 = 0
 const SDL_INPUT_EVENT_QUIT: i64 = 1
 const SDL_INPUT_EVENT_KEY: i64 = 2
@@ -245,6 +249,10 @@ unsafe fn sdl_decode_event(event_ptr: ptr<char>) -> SdlInputEvent:
             elif code == 43 or code == 61: code = SDL_KEY_ZOOM_IN
             elif code == 45: code = SDL_KEY_ZOOM_OUT
             elif code == 48: code = SDL_KEY_ZOOM_RESET
+            elif code == 116: code = SDL_KEY_NEW_TAB
+            elif code == 119: code = SDL_KEY_CLOSE_TAB
+            elif code == 9: code = SDL_KEY_NEXT_TAB
+            elif code >= 49 and code <= 57: code = SDL_KEY_TAB_DIGIT_BASE - (code - 49)
         elif (modifiers[0] & 0x0300) != 0:
             if code == SDL_KEY_LEFT: code = SDL_KEY_BACK
             elif code == SDL_KEY_RIGHT: code = SDL_KEY_FORWARD
