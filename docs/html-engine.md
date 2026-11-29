@@ -85,6 +85,16 @@ Chromium или WebKit. Внешние библиотеки выполняют �
 | JavaScript и видео | `browser_js_prepare` в [контроллере](../browser/modules/browser_controller.volt), `browser_video_stream_append` в [плеере](../browser/modules/browser_video.volt) | Duktape или QuickJS-NG для JS и FFmpeg/libav для видео и звука работают в отдельных [воркерах](../browser/workers/) с libseccomp. |
 | Локальный поиск | `browser_search_add` и `browser_search_query` в [индексе](../tools/modules/browser_search.volt) | `volt-search` читает только переданные файлы и не обращается к сети. |
 
+**Лицензии внешних зависимостей.** Все перечисленные библиотеки — общего
+назначения и не содержат кода браузерных движков (Chromium/Blink, WebKit, Gecko,
+Servo и их форков). Их лицензии: SDL2 — zlib; Cairo — LGPL-2.1 или MPL-1.1;
+Pango и GLib/gobject — LGPL-2.1+; OpenSSL 3 — Apache-2.0; zlib — zlib;
+libwebp — BSD-3-Clause; libjpeg-turbo (TurboJPEG) — BSD-3-Clause и IJG;
+Duktape и QuickJS-NG — MIT; FFmpeg/libav — LGPL-2.1+; libseccomp — LGPL-2.1;
+libc (`getaddrinfo`) — glibc, LGPL-2.1+. Динамическая компоновка сохраняет
+возможность замены LGPL-частей. Иконки интерфейса и встроенная страница
+`about:home` нарисованы кодом VOLT.
+
 **TNet («текстовая сеть»).** Источник обсуждения — [спецификация TNet Protocols 2.0 от TextNet Foundation](https://github.com/TextNet-Foundation/TNet-Protocols/blob/main/v2.0-ru.md).
 В ней TMUTP передаёт документы в формате TMkUp. Этот протокол рассматривался
 как вариант отдельного текстового режима, но не был реализован в VOLT и не
