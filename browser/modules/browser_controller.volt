@@ -1680,6 +1680,60 @@ unsafe fn browser_validate_target(path: string) -> i64:
             scan += 1
     return 0
 
+unsafe fn browser_target_is_host(path: string) -> bool:
+    let p: ptr<char> = path as ptr<char>
+    let n: i64 = __volt_strlen(path)
+    if n == 0 or n > BROWSER_ADDRESS_LIMIT: return false
+    if n >= 9 and html_match(p, 0, 9, "localhost") and (n == 9 or p[9] == ':' or p[9] == '/'): return true
+    let i: i64 = 0
+    let dot: i64 = -1
+    while i < n:
+        let c: i64 = p[i] as i64
+        if c == '.': dot = i
+        elif c == '/': return dot > 0
+        elif c == ':' and dot < 0: return false
+        elif c <= 32 or c >= 127 or c == 92 or c == 60 or c == 62 or c == 34 or c == 123 or c == 125 or c == 124 or c == 94 or c == 96 or c == 39: return false
+        i += 1
+    return dot > 0
+
+unsafe fn browser_target_local_host(path: string) -> bool:
+    let p: ptr<char> = path as ptr<char>
+    let n: i64 = __volt_strlen(path)
+    if n >= 9 and html_match(p, 0, 9, "localhost") and (n == 9 or p[9] == ':' or p[9] == '/'): return true
+    let i: i64 = 0
+    let dots: i64 = 0
+    while i < n and p[i] != ':' and p[i] != '/':
+        let c: i64 = p[i] as i64
+        if c == '.': dots += 1
+        elif c < 48 or c > 57: return false
+        i += 1
+    return i > 0 and dots > 0
+
+unsafe fn browser_target_with_scheme(path: string, out: ptr<char>) -> bool:
+    if browser_web_prefix(path) > 0: return false
+    if not browser_target_is_host(path): return false
+    let probe: i64 = open(path, 2048, 0)
+    if probe >= 0:
+        close(probe)
+        return false
+    let literal: ptr<char> = "https://" as ptr<char>
+    let len: i64 = 8
+    if browser_target_local_host(path):
+        literal = "http://" as ptr<char>
+        len = 7
+    let i: i64 = 0
+    while i < len:
+        out[i] = literal[i]
+        i += 1
+    let src: ptr<char> = path as ptr<char>
+    let k: i64 = 0
+    while src[k] != 0 as char:
+        if k >= BROWSER_ADDRESS_LIMIT - len: return false
+        out[len + k] = src[k]
+        k += 1
+    out[len + k] = 0 as char
+    return true
+
 unsafe fn browser_fetch_source(path: string, source_buffer: ptr<ByteBuffer>, out: ptr<BrowserSource>, known_length: i64, transfer: ptr<HttpTransfer>) -> i64:
     if browser_validate_target(path) < 0: return -1001
     let final_address: ptr<char> = &out.address[0]

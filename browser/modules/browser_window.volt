@@ -242,6 +242,8 @@ unsafe fn browser_queue_address(c: ptr<BrowserControls>, target: string, index: 
     let view: [26]char
     if browser_youtube_address(target, &view[0]):
         return browser_queue(c, (&view[0]) as string, index, -1, false)
+    let expanded: [8193]char
+    if browser_target_with_scheme(target, &expanded[0]): return browser_queue(c, (&expanded[0]) as string, index, resource_length, false)
     return browser_queue(c, target, index, resource_length, false)
 
 unsafe fn browser_finish_load(c: ptr<BrowserControls>, controller: ptr<BrowserNavigationController>, result: i64):

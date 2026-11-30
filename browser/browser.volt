@@ -5,6 +5,8 @@ unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: b
     let youtube: [26]char
     let target: string = path
     if browser_youtube_address(path, &youtube[0]): target = (&youtube[0]) as string
+    let expanded: [8193]char
+    if browser_target_with_scheme(target, &expanded[0]): target = (&expanded[0]) as string
     if browser_validate_target(target) < 0:
         put_err("browser: invalid or unsupported HTTP URL\n")
         return 2
@@ -62,7 +64,8 @@ unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: b
     return 0
 
 fn browser_usage() -> i64:
-    put_err("usage: browser [--js] [--check | --screenshot FILE.png] [local-file | HTTP(S)-URL]\n")
+    put_err("usage: browser [--js] [--check | --screenshot FILE.png] [local-file | HTTP(S)-URL | host]\n")
+    put_err("  bare hosts open over https (localhost and IPv4 use http): browser github.com\n")
     return 2
 
 fn main() -> i64:
