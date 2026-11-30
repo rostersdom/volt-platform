@@ -1,7 +1,13 @@
 use browser_window
 use process
 
-unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: bool, screenshot: string) -> i64:
+unsafe native fn __volt_browser_setsid() -> i64:
+{
+    mov eax, 112
+    syscall
+}
+
+unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: bool, screenshot: string, foreground: bool) -> i64:
     let youtube: [26]char
     let target: string = path
     if browser_youtube_address(path, &youtube[0]): target = (&youtube[0]) as string
@@ -10,6 +16,10 @@ unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: b
     if browser_validate_target(target) < 0:
         put_err("browser: invalid or unsupported HTTP URL\n")
         return 2
+    if not check and not foreground:
+        let pid: i64 = __volt_process_fork()
+        if pid > 0: return 0
+        if pid == 0: __volt_browser_setsid()
     let session: ptr<BrowserSession> = browser_session_new(scripts, not check or screenshot != "")
     if session == (0 as ptr<BrowserSession>): return 1
     defer browser_session_free(session)
@@ -64,14 +74,18 @@ unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: b
     return 0
 
 fn browser_usage() -> i64:
-    put_err("usage: browser [--js] [--check | --screenshot FILE.png] [local-file | HTTP(S)-URL | host]\n")
+    put_err("usage: browser [--js] [--no-js] [--foreground] [--check | --screenshot FILE.png] [local-file | HTTP(S)-URL | host]\n")
     put_err("  bare hosts open over https (localhost and IPv4 use http): browser github.com\n")
+    put_err("  --foreground keeps the terminal attached (default detaches like a normal app)\n")
+    put_err("  JavaScript is on by default in the window; use --no-js to disable it\n")
     return 2
 
 fn main() -> i64:
     let count: i64 = argc()
     let check: bool = false
     let scripts: bool = false
+    let nojs: bool = false
+    let foreground: bool = false
     let path_given: bool = false
     let path: string = ""
     let screenshot: string = ""
@@ -83,6 +97,10 @@ fn main() -> i64:
                     check = true
                 elif argument == "--js" and not scripts and not path_given:
                     scripts = true
+                elif argument == "--no-js" and not nojs and not path_given:
+                    nojs = true
+                elif argument == "--foreground" and not foreground and not path_given:
+                    foreground = true
                 elif argument == "--screenshot" and not check and not path_given:
                     i += 1
                     match arg_at(i):
@@ -90,7 +108,7 @@ fn main() -> i64:
                         Err(error): return browser_usage()
                     if screenshot == "" or screenshot[0] == '-': return browser_usage()
                     check = true
-                elif argument == "--js" or argument == "--check" or argument == "--screenshot" or path_given:
+                elif argument == "--js" or argument == "--no-js" or argument == "--foreground" or argument == "--check" or argument == "--screenshot" or path_given:
                     return browser_usage()
                 else:
                     path = argument
@@ -100,4 +118,5 @@ fn main() -> i64:
     if not path_given:
         path = "about:home"
         if check: path = "examples/page.html"
-    unsafe: return browser_open(path, check, not path_given, scripts, screenshot)
+    if not check and not nojs: scripts = true
+    unsafe: return browser_open(path, check, not path_given, scripts, screenshot, foreground)

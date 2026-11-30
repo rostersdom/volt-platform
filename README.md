@@ -65,10 +65,12 @@ WebKit, or another browser.
   decodes direct WebM, MP4, and Ogg files; VOLT controls playback and SDL outputs
   audio. The worker build needs `pkg-config`, the libav development libraries,
   and libseccomp.
-- **JavaScript:** Build with `make browser-js` (Duktape and libseccomp) and run
-  `apps/bin/browser --js examples/interactive.html`. The isolated worker exposes
-  a limited DOM and runs supported classic scripts from the same origin.
-  [QuickJS-NG](docs/html-engine.md#экспериментальный-javascript)
+- **JavaScript:** Build with `make browser-js` (Duktape and libseccomp). In the
+  window, JavaScript runs by default (`--no-js` disables it); headless
+  `--check`/`--screenshot` modes still require `--js`, e.g.
+  `apps/bin/browser --js --check examples/interactive.html`. The isolated
+  worker exposes a limited DOM and runs supported classic scripts from the
+  same origin. [QuickJS-NG](docs/html-engine.md#экспериментальный-javascript)
   is an optional alternative for modern JavaScript syntax and promises.
 - **Web compatibility:** HTML, CSS, and JavaScript support are partial. The
   experimental YouTube view accepts watch links but can play only a compatible
@@ -85,7 +87,7 @@ for the implementation map and the distinction from TNet.
 | --- | --- |
 | Bootstrap and compilation | A static ELF seed builds the compiler from VOLT sources. Module loading, parsing, type checking, x86-64 encoding, and ELF emission run inside `volt`. `make verify-bootstrap` compares two rebuilt executables with no external tools on `PATH`. |
 | Browser UI and rendering | VOLT owns navigation, layout, and hit testing. Local HTML and HTTP(S), session history, anchors, stop/retry, resize, zoom, multiple independent tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1–8, and a clickable tab strip), and 640×480 PNG screenshots are supported. HTML is capped at 2 MiB; Grid, Flexbox, media queries, and PNG/JPEG/WebP support are limited to the documented subset. |
-| Page resources | Styles and images use same-origin HTTP(S) or confined local paths. Classic scripts run only with `--js`; external scripts come from the same origin over HTTP(S), including redirects, using the document peer's IP address. A Content Security Policy disables scripts. The worker has no network access, with a 750 ms initialization budget and at most 16 scripts totalling 64 KiB. |
+| Page resources | Styles and images use same-origin HTTP(S) or confined local paths. Classic scripts run when enabled (on by default in the window, `--js` in headless modes); external scripts come from the same origin over HTTP(S), including redirects, using the document peer's IP address. A Content Security Policy disables scripts. The worker has no network access, with a 750 ms initialization budget and at most 16 scripts totalling 64 KiB. |
 | Media | Direct video is loaded on request, up to 32 MiB. `volt-media` decodes supported streams; VOLT presents frames up to 960×540 and sends PCM to SDL. An internal fragmented-MP4 mode supports clear H.264 with optional AAC, up to 1 MiB per append and 32 MiB per session. It is not a web MediaSource implementation. |
 | Local search | `volt-search` indexes supplied HTML and UTF-8 text files in memory, matches Russian and ASCII words case-insensitively, and writes linked HTML results. It accepts at most 64 files of 256 KiB each and never sends queries over the network. |
 | GPU | `use cuda` loads the NVIDIA driver on demand on Linux x86-64 with glibc 2.34 or later. The demo runs supplied PTX, transfers data, synchronizes, and releases resources. It does not compile VOLT functions to GPU code. |

@@ -73,7 +73,7 @@ class BrowserLaunchTests(unittest.TestCase):
             server.settimeout(8)
             url = f"http://127.0.0.1:{server.getsockname()[1]}/slow"
             env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_NO_SIGNAL_HANDLERS": "0"}
-            with subprocess.Popen([str(self.browser), url], cwd=ROOT, env=env,
+            with subprocess.Popen([str(self.browser), "--foreground", url], cwd=ROOT, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as browser:
                 try:
                     connection, _ = server.accept()
