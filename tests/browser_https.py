@@ -73,6 +73,9 @@ class BrowserHttpsTests(unittest.TestCase):
                         request += part
                     if b"\r\nAccept-Encoding: " + encoding + b"\r\n" not in request:
                         errors.append(f"missing Accept-Encoding: {encoding.decode()}")
+                    agent = [line for line in request.split(b"\r\n") if line.lower().startswith(b"user-agent:")]
+                    if agent != ([b"User-Agent: Volt"] if tls11 is None else []):
+                        errors.append(f"unexpected User-Agent: {agent!r}")
                     version = b"HTTP/1.0" if tls11 is None else b"HTTP/1.1"
                     if not request.startswith(b"GET / " + version + b"\r\n"):
                         errors.append("wrong HTTP request version")

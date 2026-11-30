@@ -153,7 +153,7 @@ class BrowserLocalViewer(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, local_result.stdout)
         self.assertEqual(observed, [f"GET /path?q=1 HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n"
-                                    f"Accept-Encoding: identity\r\nConnection: close\r\n\r\n".encode()])
+                                    "User-Agent: Volt\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n".encode()])
 
     def test_http_body_can_end_at_tcp_eof(self):
         body = b'<p id="top">Close delimited</p>'
@@ -227,7 +227,7 @@ class BrowserLocalViewer(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, local_result.stdout)
         self.assertEqual(observed, [f"GET /same?q=1 HTTP/1.0\r\nHost: LOCALHOST:{port}\r\n"
-                                    f"Accept-Encoding: identity\r\nConnection: close\r\n\r\n".encode()])
+                                    "User-Agent: Volt\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n".encode()])
 
     def test_redirect_statuses_and_location_forms(self):
         body = b'<body style="background: white"><p>OK</p></body>'
@@ -264,6 +264,8 @@ class BrowserLocalViewer(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"GET /absolute HTTP/1.0", observed[1])
         self.assertIn(f"Host: localhost:{port}".encode(), observed[1])
+        for request in observed:
+            self.assertIn(b"\r\nUser-Agent: Volt\r\n", request)
 
     def test_redirect_preserves_client_side_fragment(self):
         body = ('<p>Line</p>' * 60 + '<p id="я">End</p>').encode("utf-8")
@@ -303,9 +305,10 @@ class BrowserLocalViewer(unittest.TestCase):
         self.assertEqual(len(observed), 6)
         long_host = ".".join(("a" * 63, "b" * 63, "c" * 63, "d" * 45, "localhost"))
         for target, url in ((b"/" + b"c" * 7990, f"http://{long_host}:"),
-                            (b"b" * 100, "")):
+                             (b"b" * 100, "")):
             port, observed, thread, errors = self.serve_sequence((redirect(target),))
-            input_url = url + str(port) + "/start" if url else f"http://127.0.0.1:{port}/" + "a" * 8098 + "/"
+            # Keep the initial request under 8 KiB with the User-Agent included.
+            input_url = url + str(port) + "/start" if url else f"http://127.0.0.1:{port}/" + "a" * 8080 + "/"
             result = self.run_viewer("--check", input_url)
             thread.join(timeout=3)
             self.assertFalse(thread.is_alive())

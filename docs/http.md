@@ -71,7 +71,8 @@ response are discarded because the client does not reuse the connection. Chunk e
 are not supported. The browser normally sends HTTP/1.0 requests; the native
 YouTube view uses HTTP/1.1 over TLS. The browser reads a subset of HTTP/1.0
 and HTTP/1.1 responses, and reports a non-rendered HTTP status (e.g. `404`)
-separately from malformed responses. Window and screenshot modes request
+separately from malformed responses. The browser sends `User-Agent: Volt`;
+the raw HTTP API does not add a user agent by default. Window and screenshot modes request
 `Accept-Encoding: gzip` and accept `identity` and single-member `gzip` bodies.
 Decoded bytes are checked against the body budget. The legacy `--check` mode
 requests `identity`.

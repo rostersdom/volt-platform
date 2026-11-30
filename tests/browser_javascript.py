@@ -137,6 +137,19 @@ document.addEventListener('DOMContentLoaded', function () {
         self.assertEqual(self.render(source).stdout, self.render(baseline).stdout)
         self.assertNotEqual(rendered.stdout, self.render(baseline).stdout)
 
+    def test_navigator_identifies_volt_without_device_details(self):
+        page = self.html("identity", '''<p id="out">Fallback</p><script>
+if (window.navigator !== navigator || typeof navigator.platform !== 'undefined' ||
+    typeof navigator.hardwareConcurrency !== 'undefined' ||
+    typeof navigator.deviceMemory !== 'undefined' || typeof screen !== 'undefined' ||
+    typeof WebGLRenderingContext !== 'undefined') throw new Error('device data');
+document.getElementById('out').textContent = navigator.userAgent;
+</script>''')
+        result = self.render(page, scripts=True)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout, self.render(self.html("identity-reference", "<p>Volt</p>")).stdout)
+        self.assertNotEqual(result.stdout, self.render(page).stdout)
+
     def test_same_origin_script_is_only_requested_with_opt_in(self):
         routes = {
             "/page": html_response('<p id="out">Fallback</p><script src="/script.js"></script>'),

@@ -1,4 +1,5 @@
 use browser_youtube_view
+use browser_identity
 use dns
 use tls
 
@@ -13,4 +14,4 @@ unsafe fn browser_youtube_get(host: string, path: string, buffer: ptr<ByteBuffer
     if not browser_youtube_public_ipv4(&ip[0]): return -13
     # HTTP/1.1 permits a framed body without trusting an unauthenticated TLS EOF.
     let request: TlsHttpRequest = TlsHttpRequest(host, 443, path, &ip[0], true)
-    return tls_http_request(&request, buffer, transfer)
+    return tls_http_request_agent(&request, buffer, transfer, browser_user_agent())

@@ -77,6 +77,25 @@ unsafe:
             with self.assertRaises(BlockingIOError):
                 listener.accept()
 
+    def test_invalid_user_agent_is_rejected_before_connecting(self):
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            port = listener.getsockname()[1]
+            source = f'''use tls
+unsafe:
+    let response: ByteBuffer
+    defer bytes_free(&response)
+    let address: [4]u8 = [127, 0, 0, 1]
+    let transfer: HttpTransfer = HttpTransfer(http_deadline_after(3000), 0 as ptr<i32>, 65536, 0, false, false)
+    let target: TlsHttpRequest = TlsHttpRequest("127.0.0.1", {port}, "/", &address[0], false)
+    print(http_get_transfer_agent("127.0.0.1", {port}, "/", &address[0], &response, &transfer, "Volt\\r\\nX-Test: extra"))
+    print(tls_http_request_agent(&target, &response, &transfer, "Volt\\nX-Test: extra"))
+'''
+            result = self.run_fixture(source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "-22\n-22\n", ""))
+            listener.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                listener.accept()
+
     def test_exact_http_request_and_response(self):
         def serve(executable):
             listener = socket.socket()

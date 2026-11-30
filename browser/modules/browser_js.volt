@@ -3,6 +3,7 @@ use css
 use process
 use http
 use fs
+use browser_identity
 
 const BROWSER_JS_INIT_MS: i64 = 750
 const BROWSER_JS_CLICK_MS: i64 = 100
@@ -287,15 +288,16 @@ unsafe fn browser_worker_helper(name: string) -> i64:
 
 unsafe fn browser_js_spawn(js: ptr<BrowserJs>) -> i64:
     let worker: BrowserWorker
-    let status: i64 = browser_worker_spawn("volt-js-modern", -1, "", &worker)
-    if status == -2: status = browser_worker_spawn("volt-js", -1, "", &worker)
+    let agent: string = browser_user_agent()
+    let status: i64 = browser_worker_spawn("volt-js-modern", -1, agent, &worker)
+    if status == -2: status = browser_worker_spawn("volt-js", -1, agent, &worker)
     if status < 0: return status
     js.pid = worker.pid
     js.child = worker.child
     js.fd = worker.fd
     return 0
 
-unsafe fn browser_worker_spawn(name: string, input: i64, mode: string, worker: ptr<BrowserWorker>) -> i64:
+unsafe fn browser_worker_spawn(name: string, input: i64, argument: string, worker: ptr<BrowserWorker>) -> i64:
     let helper: i64 = browser_worker_helper(name)
     if helper < 0: return helper
     defer close(helper)
@@ -306,7 +308,7 @@ unsafe fn browser_worker_spawn(name: string, input: i64, mode: string, worker: p
     defer browser_worker_close_input(media)
     let args: [3]ptr<char>
     args[0] = name as ptr<char>
-    if mode != "": args[1] = mode as ptr<char>
+    if argument != "": args[1] = argument as ptr<char>
     let env: [1]ptr<char>
     let pair: [2]i32
     let status: i64 = __volt_js_socketpair(&pair[0])

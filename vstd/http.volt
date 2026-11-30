@@ -170,6 +170,20 @@ unsafe fn http_append_text(buf: ptr<ByteBuffer>, text: string) -> i64:
         i += 1
     return 0
 
+unsafe fn http_append_user_agent(buf: ptr<ByteBuffer>, agent: string) -> i64:
+    if agent == "": return 0
+    let text: ptr<char> = agent as ptr<char>
+    let i: i64 = 0
+    while text[i] != '\0':
+        if i >= 256: return -90
+        let byte: u8 = text[i] as u8
+        if byte < 32 or byte >= 127: return -22
+        i += 1
+    let status: i64 = http_append_text(buf, "User-Agent: ")
+    if status == 0: status = http_append_text(buf, agent)
+    if status == 0: status = http_append_text(buf, "\r\n")
+    return status
+
 unsafe fn http_parse_ipv4(host: string, address: ptr<u8>) -> i64:
     let p: ptr<char> = host as ptr<char>
     let n: i64 = strlen(p)
@@ -247,6 +261,9 @@ unsafe fn http_get_address_bounded(host: string, port: i64, path: string, addres
     return http_get_transfer(host, port, path, address, response, &transfer)
 
 unsafe fn http_get_transfer(host: string, port: i64, path: string, address: ptr<u8>, response: ptr<ByteBuffer>, transfer: ptr<HttpTransfer>) -> i64:
+    return http_get_transfer_agent(host, port, path, address, response, transfer, "")
+
+unsafe fn http_get_transfer_agent(host: string, port: i64, path: string, address: ptr<u8>, response: ptr<ByteBuffer>, transfer: ptr<HttpTransfer>, agent: string) -> i64:
     response.len = 0
     transfer.clean_eof = false
     if transfer.response_bytes < 1 or transfer.response_bytes == 9223372036854775807 or transfer.body_bytes < 0: return -22
@@ -307,9 +324,11 @@ unsafe fn http_get_transfer(host: string, port: i64, path: string, address: ptr<
         d -= 1
         status = bytes_push(&request, port_digits[d] as u8)
     if status == 0: status = http_append_text(&request, "\r\n")
+    if status == 0: status = http_append_user_agent(&request, agent)
     if status == 0 and transfer.body_bytes > 0: status = http_append_text(&request, encoding_header)
     if status == 0: status = http_append_text(&request, "Connection: close\r\n\r\n")
     if status < 0: return status
+    if request.len > 8192: return -90
     let fd: i64 = http_connect(port, address, transfer)
     if fd < 0: return fd
     defer close(fd)

@@ -105,6 +105,9 @@ struct TlsHttpRequest:
     http11: bool
 
 unsafe fn tls_http_request(target: ptr<TlsHttpRequest>, response: ptr<ByteBuffer>, transfer: ptr<HttpTransfer>) -> i64:
+    return tls_http_request_agent(target, response, transfer, "")
+
+unsafe fn tls_http_request_agent(target: ptr<TlsHttpRequest>, response: ptr<ByteBuffer>, transfer: ptr<HttpTransfer>, agent: string) -> i64:
     let host: string = target.host
     let port: i64 = target.port
     let path: string = target.path
@@ -157,6 +160,7 @@ unsafe fn tls_http_request(target: ptr<TlsHttpRequest>, response: ptr<ByteBuffer
         digit_count -= 1
         if bytes_push(&request, digits[digit_count] as u8) != 0: return -12
     status = http_append_text(&request, "\r\n")
+    if status == 0: status = http_append_user_agent(&request, agent)
     if status == 0 and transfer.body_bytes > 0:
         if transfer.accept_gzip: status = http_append_text(&request, "Accept-Encoding: gzip\r\n")
         else: status = http_append_text(&request, "Accept-Encoding: identity\r\n")

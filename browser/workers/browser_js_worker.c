@@ -23,10 +23,12 @@ static char code[CODE_BYTES + 1];
 static int dirty;
 
 static const char bootstrap[] =
-    "(function(record) {'use strict';"
+    "(function(record, agent) {'use strict';"
     "var create=Object.create, define=Object.defineProperty, str=String;"
     "var apply=Function.prototype.call.bind(Function.prototype.apply);"
     "var ids=create(null), nodes=create(null), api=create(null);"
+    "var navigator=create(null);define(navigator,'userAgent',{value:agent,enumerable:true});"
+    "define(this,'navigator',{value:Object.freeze(navigator),enumerable:true});"
     "var failed=false;"
     "function invoke(fn,target,ev){try{apply(fn,target,[ev]);}catch(e){failed=true;}}"
     "function listeners(target) {"
@@ -237,7 +239,7 @@ static JSValue record_text(JSContext *context, JSValueConst self, int argc, JSVa
     return JS_UNDEFINED;
 }
 
-static int engine_init(void) {
+static int engine_init(const char *agent) {
     runtime = JS_NewRuntime();
     if (!runtime) return 1;
     JS_SetMemoryLimit(runtime, 32u * 1024 * 1024);
@@ -253,11 +255,12 @@ static int engine_init(void) {
     JS_FreeValue(ctx, error);
     JSValue fn = JS_Eval(ctx, bootstrap, sizeof(bootstrap) - 1, "<volt-dom>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(fn)) return 1;
-    JSValue record = JS_NewCFunction(ctx, record_text, "record", 2);
-    if (JS_IsException(record)) return 1;
-    api = JS_Call(ctx, fn, JS_UNDEFINED, 1, &record);
+    JSValue args[] = {JS_NewCFunction(ctx, record_text, "record", 2), JS_NewString(ctx, agent)};
+    if (JS_IsException(args[0]) || JS_IsException(args[1])) return 1;
+    api = JS_Call(ctx, fn, global, 2, args);
     JS_FreeValue(ctx, fn);
-    JS_FreeValue(ctx, record);
+    JS_FreeValue(ctx, args[0]);
+    JS_FreeValue(ctx, args[1]);
     if (JS_IsException(api)) return 1;
     int ok = JS_SetPropertyStr(ctx, global, "document", JS_GetPropertyStr(ctx, api, "document")) >= 0 &&
              JS_SetPropertyStr(ctx, global, "window", JS_DupValue(ctx, global)) >= 0;
@@ -343,11 +346,13 @@ static void method(const char *name) {
     duk_remove(ctx, -2);
 }
 
-static int engine_init(void) {
+static int engine_init(const char *agent) {
     ctx = duk_create_heap_default();
     if (!ctx || duk_peval_lstring(ctx, bootstrap, sizeof(bootstrap) - 1)) return 1;
+    duk_push_global_object(ctx);
     duk_push_c_function(ctx, record_text, 2);
-    if (duk_pcall(ctx, 1)) return 1;
+    duk_push_string(ctx, agent);
+    if (duk_pcall_method(ctx, 2)) return 1;
     duk_push_heap_stash(ctx);
     duk_dup(ctx, -2);
     duk_put_prop_string(ctx, -2, "volt");
@@ -402,12 +407,12 @@ static int engine_click(size_t n, const int64_t *nodes) {
 }
 #endif
 
-int main(void) {
+int main(int argc, char **argv) {
     /* libc's default local timezone may try to open a file on the first Date call. */
     if (setenv("TZ", "UTC0", 1)) return 1;
     tzset();
     /* No bytes from a document are read until the sandbox is installed. */
-    if (isolate() || engine_init()) return 1;
+    if (isolate() || engine_init(argc > 1 ? argv[1] : "")) return 1;
     if (receive_word(1, 1) != 1) return 1; /* IPC version */
     element_count = (size_t)receive_word(0, ELEMENTS);
     size_t scripts = (size_t)receive_word(1, SCRIPTS);

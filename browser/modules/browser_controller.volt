@@ -12,6 +12,7 @@ use tls
 use browser_document
 use browser_policy
 use browser_gzip
+use browser_identity
 use browser_youtube_transport
 const BROWSER_CONTROLLER_WIDTH: i64 = BROWSER_ENGINE_VIEW_WIDTH
 const BROWSER_CONTROLLER_HEIGHT: i64 = BROWSER_ENGINE_VIEW_HEIGHT
@@ -1601,9 +1602,10 @@ unsafe fn browser_load_http_peer(url: string, buffer: ptr<ByteBuffer>, final_add
             if remaining < 0: return remaining
             if resolved < 0: return resolved
         if secure:
-            fetched = tls_http_get_transfer((&host[0]) as string, port[0], (&target[0]) as string, ip, buffer, transfer)
+            let request: TlsHttpRequest = TlsHttpRequest((&host[0]) as string, port[0], (&target[0]) as string, ip, false)
+            fetched = tls_http_request_agent(&request, buffer, transfer, browser_user_agent())
         else:
-            fetched = http_get_transfer((&host[0]) as string, port[0], (&target[0]) as string, ip, buffer, transfer)
+            fetched = http_get_transfer_agent((&host[0]) as string, port[0], (&target[0]) as string, ip, buffer, transfer, browser_user_agent())
         if fetched < 0: return fetched
         let status: [1]i64
         let location: [8193]char
