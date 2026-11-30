@@ -7,6 +7,21 @@ unsafe native fn __volt_browser_setsid() -> i64:
     syscall
 }
 
+unsafe native fn __volt_browser_open_devnull(path: ptr<char>) -> i64:
+{
+    mov esi, 2
+    xor edx, edx
+    mov eax, 2
+    syscall
+}
+
+unsafe native fn __volt_browser_dup3(fd: i64, target: i64) -> i64:
+{
+    xor edx, edx
+    mov eax, 292
+    syscall
+}
+
 unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: bool, screenshot: string, foreground: bool) -> i64:
     let youtube: [26]char
     let target: string = path
@@ -19,7 +34,13 @@ unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: b
     if not check and not foreground:
         let pid: i64 = __volt_process_fork()
         if pid > 0: return 0
-        if pid == 0: __volt_browser_setsid()
+        if pid == 0:
+            __volt_browser_setsid()
+            let devnull: i64 = __volt_browser_open_devnull("/dev/null" as ptr<char>)
+            if devnull >= 0:
+                __volt_browser_dup3(devnull, 0)
+                __volt_browser_dup3(devnull, 1)
+                __volt_browser_dup3(devnull, 2)
     let session: ptr<BrowserSession> = browser_session_new(scripts, not check or screenshot != "")
     if session == (0 as ptr<BrowserSession>): return 1
     defer browser_session_free(session)

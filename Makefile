@@ -26,6 +26,14 @@ tools: search launcher
 search: $(BINDIR)/volt-search
 launcher: $(BINDIR)/volt-launch
 
+PREFIX ?= $(HOME)/.local
+.PHONY: install
+install: browser
+	install -Dm755 $(BINDIR)/browser $(DESTDIR)$(PREFIX)/bin/volt-browser
+	install -Dm644 share/applications/volt-browser.desktop $(DESTDIR)$(PREFIX)/share/applications/volt-browser.desktop
+	install -Dm644 share/applications/volt-launcher.desktop $(DESTDIR)$(PREFIX)/share/applications/volt-launcher.desktop
+	install -Dm644 share/mime/packages/volt.xml $(DESTDIR)$(PREFIX)/share/mime/packages/volt.xml
+
 volt: $(BOOTSTRAP) $(COMPILER_SOURCES) Makefile
 	./$(BOOTSTRAP) $(COMPILER_SOURCE) -o $@
 

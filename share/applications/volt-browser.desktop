@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=VOLT Browser
+Comment=Native VOLT browser, no console window
+Exec=volt-browser %u
+Terminal=false
+NoDisplay=false
+Categories=Network;WebBrowser;
+Keywords=web;browser;volt;
