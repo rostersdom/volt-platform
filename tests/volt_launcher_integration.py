@@ -82,9 +82,6 @@ class VoltLauncherIntegration(unittest.TestCase):
         self.assertNotIn("/home/chars/", desktop)
         self.assertIn("%f", desktop)
         self.assertFalse(any(ch in desktop for ch in ("%F", "%U", "%u")))
-        browser_desktop = (ROOT / "share" / "applications" / "volt-browser.desktop").read_text()
-        self.assertIn("Terminal=false", browser_desktop)
-        self.assertIn("Exec=volt-browser %u", browser_desktop)
         self.assertTrue((ROOT / "apps" / "browser.volt").is_file())
         self.assertFalse((ROOT / "examples" / "browser.volt").exists())
 

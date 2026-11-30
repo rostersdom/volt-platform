@@ -46,9 +46,9 @@ unsafe fn browser_open(path: string, check: bool, default_page: bool, scripts: b
     defer browser_session_free(session)
     let source: string = "about:home"
     if check: source = target
-    let opened: i64 = browser_tab_open(session, source)
+    let opened: i64 = browser_tab_open(session, source, not check)
     if opened == -1002 and default_page:
-        opened = browser_tab_open(session, "about:home")
+        opened = browser_tab_open(session, "about:home", false)
     if opened < 0:
         if opened == -1001:
             put_err("browser: invalid or unsupported HTTP URL\n")

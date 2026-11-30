@@ -2,6 +2,7 @@
 """Check the native VOLT browser's command-line entry point."""
 import os
 from pathlib import Path
+import shlex
 import signal
 import socket
 import subprocess
@@ -34,6 +35,23 @@ class BrowserLaunchTests(unittest.TestCase):
         self.assertEqual(home.returncode, 0, home.stderr)
         self.assertEqual(fallback.stdout, home.stdout)
         self.assertRegex(home.stdout, r"pixel check passed: [1-9][0-9]*\n$")
+
+    def test_desktop_install_uses_native_browser_without_path_lookup(self):
+        prefix = self.directory / "user prefix"
+        stage = self.directory / "stage"
+        install = subprocess.run(["make", "install-browser", f"BINDIR={self.directory}",
+                                  f"PREFIX={prefix}", f"DESTDIR={stage}"],
+                                 cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+        installed = stage / prefix.relative_to("/")
+        desktop = (installed / "share/applications/volt-browser.desktop").read_text()
+        command = next(line.removeprefix("Exec=") for line in desktop.splitlines() if line.startswith("Exec="))
+        self.assertEqual(shlex.split(command), [str(prefix / "bin/volt-browser"), "--foreground", "%u"])
+        self.assertIn("Terminal=false", desktop.splitlines())
+        result = subprocess.run([installed / "bin/volt-browser", "--check", "about:home"],
+                                cwd=self.directory, env={"PATH": ""}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"pixel check passed: [1-9][0-9]*\n$")
 
     def test_native_check_opens_literal_paths_with_spaces_or_percent_escapes(self):
         space = self.directory / "a page.html"

@@ -27,12 +27,25 @@ search: $(BINDIR)/volt-search
 launcher: $(BINDIR)/volt-launch
 
 PREFIX ?= $(HOME)/.local
-.PHONY: install
-install: browser
-	install -Dm755 $(BINDIR)/browser $(DESTDIR)$(PREFIX)/bin/volt-browser
-	install -Dm644 share/applications/volt-browser.desktop $(DESTDIR)$(PREFIX)/share/applications/volt-browser.desktop
-	install -Dm644 share/applications/volt-launcher.desktop $(DESTDIR)$(PREFIX)/share/applications/volt-launcher.desktop
-	install -Dm644 share/mime/packages/volt.xml $(DESTDIR)$(PREFIX)/share/mime/packages/volt.xml
+DATADIR ?= $(PREFIX)/share
+.PHONY: install install-browser
+install: install-browser
+	install -Dm644 share/applications/volt-launcher.desktop "$(DESTDIR)$(DATADIR)/applications/volt-launcher.desktop"
+	install -Dm644 share/mime/packages/volt.xml "$(DESTDIR)$(DATADIR)/mime/packages/volt.xml"
+
+install-browser: export VOLT_INSTALL_BIN = $(PREFIX)/bin
+install-browser: export VOLT_INSTALL_APPS = $(DATADIR)/applications
+install-browser: browser
+	install -Dm755 "$(BINDIR)/browser" "$$DESTDIR$$VOLT_INSTALL_BIN/volt-browser"
+	@for worker in volt-js volt-js-modern volt-media; do \
+		if [ -x "$(BINDIR)/$$worker" ]; then \
+			install -m755 "$(BINDIR)/$$worker" "$$DESTDIR$$VOLT_INSTALL_BIN/$$worker" || exit; \
+		fi; \
+	done
+	install -Dm644 share/applications/volt-browser.desktop "$$DESTDIR$$VOLT_INSTALL_APPS/volt-browser.desktop"
+	# Escape the absolute path for both the Exec value and the sed replacement.
+	@exe=$$(printf '%s\n' "$$VOLT_INSTALL_BIN/volt-browser" | sed 's/\\/\\\\\\\\/g; s/["`$$]/\\\\&/g; s/%/%%/g; s/[\\&|]/\\&/g'); \
+		sed -i "s|^Exec=volt-browser |Exec=\"$$exe\" |" "$$DESTDIR$$VOLT_INSTALL_APPS/volt-browser.desktop"
 
 volt: $(BOOTSTRAP) $(COMPILER_SOURCES) Makefile
 	./$(BOOTSTRAP) $(COMPILER_SOURCE) -o $@

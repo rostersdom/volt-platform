@@ -894,24 +894,23 @@ unsafe fn browser_tab_bind(tab: ptr<BrowserTab>):
     tab.controller.present_count = 0
     tab.controller.draw_presented = false
 
-unsafe fn browser_tab_open(session: ptr<BrowserSession>, url: string) -> i64:
+unsafe fn browser_tab_open(session: ptr<BrowserSession>, url: string, window_home: bool) -> i64:
     if session.count >= CHROME_TAB_LIMIT: return -90
     let slot: i64 = 0
     while slot < CHROME_TAB_LIMIT and session.tabs[slot].opened: slot += 1
     if slot >= CHROME_TAB_LIMIT: return -90
     let tab: ptr<BrowserTab> = &session.tabs[slot]
+    let empty_page: BrowserPage
+    tab.page = empty_page
+    tab.candidate_page = empty_page
     tab.page.scripts_enabled = session.scripts
     tab.page.visual = session.visual
     tab.page.source = ""
-    tab.page.resource_length = 0
-    tab.page.address[0] = 0 as char
     tab.page.storage = browser_page_allocate(&tab.page)
     if tab.page.storage == (0 as ptr<BrowserPageStorage>): return -12
     tab.candidate_page.scripts_enabled = session.scripts
     tab.candidate_page.visual = session.visual
     tab.candidate_page.source = ""
-    tab.candidate_page.resource_length = 0
-    tab.candidate_page.address[0] = 0 as char
     tab.candidate_page.storage = browser_page_allocate(&tab.candidate_page)
     if tab.candidate_page.storage == (0 as ptr<BrowserPageStorage>):
         browser_page_free(tab.page.storage)
@@ -936,7 +935,11 @@ unsafe fn browser_tab_open(session: ptr<BrowserSession>, url: string) -> i64:
         return -12
     tab.scroll = PaintScrollState(0, 0)
     browser_tab_bind(tab)
-    let status: i64 = browser_controller_navigate_url(&tab.controller, url)
+    let status: i64 = 0
+    if window_home and url == "about:home":
+        # The window paints home in its chrome; the HTML version is for headless output.
+        tab.page.resource_length = browser_copy_address(&tab.page.address[0], url)
+    else: status = browser_controller_navigate_url(&tab.controller, url)
     if status < 0:
         munmap(tab.candidate_pixels as ptr<char>, pixels * sizeof(u32))
         munmap(tab.pixels as ptr<char>, pixels * sizeof(u32))
@@ -1033,7 +1036,7 @@ unsafe fn browser_session_cycle(session: ptr<BrowserSession>, backwards: bool) -
 
 unsafe fn browser_session_key(session: ptr<BrowserSession>, key: i64, shift: bool) -> bool:
     if key == SDL_KEY_NEW_TAB:
-        let slot: i64 = browser_tab_open(session, "about:home")
+        let slot: i64 = browser_tab_open(session, "about:home", true)
         if slot < 0: return false
         session.current = slot
         return true
@@ -1064,7 +1067,7 @@ unsafe fn browser_session_handle_events(session: ptr<BrowserSession>, events: pt
         if event.kind == SDL_INPUT_EVENT_BUTTON and event.button == SDL_BUTTON_LEFT:
             let hit: i64 = browser_session_tab_click(session, event.mouse_x, event.mouse_y)
             if hit == -1:
-                let slot: i64 = browser_tab_open(session, "about:home")
+                let slot: i64 = browser_tab_open(session, "about:home", true)
                 if slot >= 0:
                     session.current = slot
                     changed = true

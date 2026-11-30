@@ -2,7 +2,8 @@
 Type=Application
 Name=VOLT Browser
 Comment=Native VOLT browser, no console window
-Exec=volt-browser %u
+Exec=volt-browser --foreground %u
+Icon=web-browser
 Terminal=false
 NoDisplay=false
 Categories=Network;WebBrowser;

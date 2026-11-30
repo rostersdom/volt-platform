@@ -55,6 +55,9 @@ make browser
 apps/bin/browser examples/layout.html
 ```
 
+On Linux, `make install-browser` adds **VOLT Browser** to your application menu
+and launches the prebuilt binary without a terminal.
+
 The browser requires development libraries for SDL2, Cairo, Pango, OpenSSL 3,
 zlib, libwebp, and TurboJPEG 3. VOLT parses HTML and CSS and lays out documents;
 Cairo, Pango, and SDL draw and display the result. It does not embed Chromium,
