@@ -43,8 +43,31 @@ class CssWptManifest(unittest.TestCase):
         html.write_text('<link rel="match" href="another.html"><div>example</div>')
         self.assertEqual(resource_status(self.root, "/test.html", reference=True)[0], "NOTRUN")
         case = Case("reftest", "test.html", "/test.html", (("/missing.html", "=="),), {})
-        self.assertEqual(classify(case, lambda url, ref: resource_status(self.root, url, reference=ref))[0], "ERROR")
+        def inspect(url, reference, crashtest):
+            return resource_status(self.root, url, reference=reference, crashtest=crashtest)
+
+        self.assertEqual(classify(case, inspect)[0], "ERROR")
         self.assertEqual(classify(Case("testharness", "test.html", "/test.html", (), {}), None)[0], "NOTRUN")
+
+    def test_static_crash_diagnostic_requires_render_and_does_not_skip_lifecycle(self):
+        html = self.root / "crash.html"
+        case = Case("crashtest", "crash.html", "/crash.html", (), {})
+
+        def inspect(url, reference, crashtest):
+            return resource_status(self.root, url, reference=reference, crashtest=crashtest)
+
+        self.assertEqual(classify(case, inspect)[0], "ERROR")
+        for markup in ('<html class="test-wait"><p>Waiting', '<script src="crash.js"></script>',
+                       '<iframe src="child.html"></iframe>'):
+            with self.subTest(markup=markup):
+                html.write_text(markup)
+                self.assertEqual(classify(case, inspect)[0], "NOTRUN")
+        html.write_text('<!doctype html><div style="display:grid">Layout</div>')
+        self.assertEqual(classify(case, inspect), ("", ""))
+        self.assertEqual(compare(case, {case.url: (None, b"pixels", "")}), ("RENDERED", ""))
+        self.assertEqual(compare(case, {case.url: (None, None, "process exited")}), ("ERROR", "process exited"))
+        self.assertEqual(classify(Case("crashtest", "crash.html", "/crash.html", (), {"testdriver": True}), inspect),
+                         ("NOTRUN", "requires testdriver"))
 
     def test_pinned_tree_ignores_edited_files_and_untracked_sidecars(self):
         def git(*args):

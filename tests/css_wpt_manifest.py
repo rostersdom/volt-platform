@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inventory every pinned WPT CSS test and run the native static HTML reftests."""
+"""Inventory every pinned WPT CSS test and diagnose static HTML reftests and crashtests."""
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +26,6 @@ CSS_MANIFEST_SHA256 = "d5a81d00510df533282b8fe23fc838227ecc176e2f1b400d55b98931b
 VIEWPORT = (800, 600)
 TYPE_LIMITS = {
     "testharness": "native testharness/CSSOM adapter needed",
-    "crashtest": "lifecycle and scripted crash runner needed",
     "print-reftest": "print rendering needed",
     "manual": "manual assessment needed",
     "visual": "manual visual assessment needed",
@@ -70,6 +69,10 @@ class StaticMarkup(HTMLParser):
     reason = ""
     references = False
 
+    def __init__(self, crashtest):
+        super().__init__()
+        self.crashtest = crashtest
+
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         rel = (attrs.get("rel") or "").lower().split()
@@ -77,13 +80,18 @@ class StaticMarkup(HTMLParser):
             self.references = True
         if tag == "script" or any(name.startswith("on") for name in attrs):
             self.reason = "requires scripting or event execution"
-        if "reftest-wait" in (attrs.get("class") or "").split():
+        classes = (attrs.get("class") or "").split()
+        if "reftest-wait" in classes:
             self.reason = "requires reftest-wait lifecycle"
+        if self.crashtest and "test-wait" in classes:
+            self.reason = "requires test-wait lifecycle"
+        if self.crashtest and tag in ("iframe", "frame", "object", "embed"):
+            self.reason = "requires embedded content lifecycle"
         if tag == "meta" and (attrs.get("http-equiv") or "").lower() == "refresh":
             self.reason = "requires document refresh"
 
 
-def resource_status(root, url, *, reference=False):
+def resource_status(root, url, *, reference=False, crashtest=False):
     parts = urlsplit(url)
     if parts.scheme or parts.netloc or not parts.path.startswith("/"):
         return "NOTRUN", "reference requires a different origin"
@@ -97,7 +105,7 @@ def resource_status(root, url, *, reference=False):
     text = path.read_text(encoding="utf-8", errors="replace")
     if "\0" in text:
         return "NOTRUN", "requires a non-UTF-8 markup inspector"
-    parser = StaticMarkup()
+    parser = StaticMarkup(crashtest)
     parser.feed(text)
     parser.close()
     if parser.reason:
@@ -108,6 +116,10 @@ def resource_status(root, url, *, reference=False):
 
 
 def classify(case, inspect):
+    if case.kind == "crashtest":
+        if case.extras.get("testdriver"):
+            return "NOTRUN", "requires testdriver"
+        return inspect(case.url, False, True)
     if case.kind != "reftest":
         return "NOTRUN", TYPE_LIMITS.get(case.kind, f"no executor for {case.kind}")
     if any(case.extras.get(field) for field in ("viewport_size", "dpi", "testdriver")):
@@ -115,7 +127,7 @@ def classify(case, inspect):
     if not case.references or any(relation not in ("==", "!=") for _, relation in case.references):
         return "ERROR", "invalid reference list"
     for url, is_ref in [(case.url, False), *((url, True) for url, _ in case.references)]:
-        status, reason = inspect(url, is_ref)
+        status, reason = inspect(url, is_ref, False)
         if status:
             return status, reason
     return "", ""
@@ -164,6 +176,8 @@ def compare(case, frames):
     left = frames[case.url]
     if left[2]:
         return "ERROR", left[2]
+    if case.kind == "crashtest":
+        return "RENDERED", ""
     fuzzy = {tuple(key) if key else None: limits for key, limits in case.extras.get("fuzzy", [])}
     match = []
     for url, relation in case.references:
@@ -197,11 +211,11 @@ class QuietHandler(SimpleHTTPRequestHandler):
 def run_cases(root, cases, binary, jobs):
     resources = {}
 
-    def inspect(url, reference):
-        key = (url, reference)
+    def inspect(url, reference, crashtest):
+        key = (url, reference, crashtest)
         if key not in resources:
             try:
-                resources[key] = resource_status(root, url, reference=reference)
+                resources[key] = resource_status(root, url, reference=reference, crashtest=crashtest)
             except (OSError, ValueError) as error:
                 resources[key] = ("ERROR", str(error))
         return resources[key]
@@ -259,7 +273,7 @@ def main():
         modules[module][status] += 1
         tests.append({"url": case.url, "type": case.kind, "status": status, "reason": reason})
     totals = Counter(status for status, _ in results)
-    report = {"schema": 1, "wpt_revision": REVISION, "css_manifest_sha256": CSS_MANIFEST_SHA256,
+    report = {"schema": 2, "wpt_revision": REVISION, "css_manifest_sha256": CSS_MANIFEST_SHA256,
               "viewport": VIEWPORT, "inventory_only": args.inventory,
               "total": len(cases), "by_type": Counter(case.kind for case in cases),
               "results": totals, "modules": modules, "tests": tests}

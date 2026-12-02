@@ -369,6 +369,95 @@ article.invalid-arm {background:#368057}
         self.assertEqual([image.rgb(25, y) for y in (8, 24, 40, 56, 72, 88)],
                          [0x368057, 0x3467AA, 0x775599, 0xAA5511, 0x252525, 0x368057])
 
+    def test_rollback_resolves_prior_origins_layers_and_individual_longhands(self):
+        image = self.render('''<style>body{margin:0;color:#557733}article{height:16px;width:50px;background:red}
+@layer base, middle, top;
+@layer base {
+  .important {background:#225577}
+  .chain {background:#336688;padding:2px}
+  .everything {background:#227755;height:16px;width:50px}
+}
+@layer middle {
+  .important {background:red!important;background:revert-layer!important}
+  .chain {background:red;background:revert-layer;padding-left:16px}
+}
+@layer top {
+  .important {background:red!important}
+  .chain {background:red;background:var(--undefined, revert-layer);padding:0;padding:revert-layer}
+  .everything {color:red;background:red;all:revert-layer}
+}
+article.important, article.chain, article.everything {background:revert-layer}
+article.inline {background:#775599!important}
+article.origin {height:16px;color:red;color:revert!important;border:1px solid currentcolor}
+.origin{animation:ink 0s forwards}@keyframes ink{to{color:blue}}
+@supports (margin:revert-layer) and (all:initial){.support{background:#884499}}
+</style><article class="important"></article><article class="chain"></article>
+<article class="everything"></article><article class="inline" style="background:red!important;background:revert-layer!important"></article>
+<article class="origin"></article><article class="support"></article>''')
+        self.assertEqual([image.rgb(25, y) for y in (8, 24, 44, 60, 95)],
+                         [0x225577, 0x336688, 0x227755, 0x775599, 0x884499])
+        self.assertEqual(image.rgb(0, 82), 0x557733)
+        self.assertEqual([image.rgb(x, 24) for x in (66, 67, 68)], [0x336688, 0x336688, 0xFFFFFF])
+
+    def test_rollback_handles_custom_property_dependencies_and_pseudo_content(self):
+        image = self.render('''<style>body{margin:0;--inherited:#557733}article{height:16px;width:50px}
+@layer base, middle, top;
+@layer base {
+  article {--surface:#225577;--inherited:#884499}
+  .resolved::before, .reset::before {content:'';display:block;height:16px;background:#227755}
+}
+@layer middle {
+  .resolved {--surface:red;--surface:revert-layer}
+  .resolved::before {content:normal;content:revert-layer}
+}
+@layer top {
+  .resolved {--surface:var(--missing,/**/revert-layer/**/);--linked:var(--surface)}
+  .resolved::before {content:var(--missing,/**/revert-layer/**/)}
+  .reset::before {all:initial}
+}
+.resolved {background:var(--linked)}
+.reset {--inherited:red;--inherited:revert;background:var(--inherited)}
+.inline {--surface:#775599!important;background:var(--surface)}
+article.origin {--inherited:red;--inherited:var(--missing,revert);background:var(--inherited)}
+</style><article class="resolved"></article><article class="reset"></article>
+<article class="inline" style="--surface:red!important;--surface:revert-layer!important"></article>
+<article class="origin"></article>''')
+        self.assertEqual([image.rgb(25, y) for y in (8, 24, 40, 56)],
+                         [0x227755, 0x557733, 0x775599, 0x557733])
+        without_pseudo = self.render('''<style>body{margin:0}@layer base{div{--tone:#225577}}
+div{width:40px;height:20px;--tone:var(--missing,revert-layer);--linked:var(--tone);background:var(--linked)}</style><div></div>''')
+        self.assertEqual(without_pseudo.rgb(5, 5), 0x225577)
+
+    def test_first_block_margin_collapses_through_ancestors_but_not_padding(self):
+        image = self.render('''<style>body{margin:0}
+header{height:10px;margin-bottom:14px}
+main{margin-top:8px;background:#aa5511}
+main section{margin-top:20px}
+main div{margin-top:24px;height:20px;width:20px;background:#227755}
+aside{margin-top:6px;padding-top:2px;background:#eeeeee}
+aside div{margin-top:12px;height:14px;width:20px;background:#225577}
+</style><header></header><main><section><div></div></section></main><aside><div></div></aside>''')
+        self.assertEqual([image.rgb(5, y) for y in (33, 34, 53, 54, 59, 60, 73, 74, 87, 88)],
+                         [0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF, 0xFFFFFF,
+                          0xEEEEEE, 0xEEEEEE, 0x225577, 0x225577, 0xFFFFFF])
+        self.assertEqual([image.rgb(25, y) for y in (33, 34, 53, 54)],
+                         [0xFFFFFF, 0xAA5511, 0xAA5511, 0xFFFFFF])
+
+    def test_margin_collapse_respects_independent_formatting_contexts(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section,.caption{background:#eeeeee} .child{margin-top:10px;height:10px;width:20px;background:#227755}
+.auto{overflow:auto} .context{display:flow-root} .contained{contain:style layout}
+.float-case{height:20px} .float{float:left} .clip{overflow:clip} .clip .child{background:#225577}
+</style><section class="auto"><div class="child"></div></section>
+<section class="context"><div class="child"></div></section>
+<section class="contained"><div class="child"></div></section>
+<table><caption class="caption" style="width:640px"><div class="child"></div></caption></table>
+<section class="float-case"><div class="child float"></div></section>
+<section class="clip"><div class="child"></div></section>''')
+        self.assertEqual([image.rgb(5, y) for y in (5, 15, 25, 35, 45, 55, 65, 75, 85, 95, 105, 115)],
+                         [0xEEEEEE, 0x227755, 0xEEEEEE, 0x227755, 0xEEEEEE, 0x227755,
+                          0xEEEEEE, 0x227755, 0xEEEEEE, 0x227755, 0xFFFFFF, 0x225577])
+
     def test_generated_content_matches_complex_functional_selectors(self):
         markup = '<main><div id="first"></div><div id="second"></div><div id="third"></div></main>'
         common = '''<style>body{margin:0;font:16px/20px monospace} main > div {min-height:20px}</style>'''

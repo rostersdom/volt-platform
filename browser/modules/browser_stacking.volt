@@ -1,8 +1,5 @@
 use browser_styles
 
-link "-lc"
-unsafe extern fn qsort(base: ptr<char>, count: u64, width: u64, compare: fnptr<(ptr<char>, ptr<char>) -> i32>)
-
 unsafe fn web_transform_affects_box(style: ptr<BrowserStyle>, box: ptr<CssLayoutBox>) -> bool:
     # Ordinary non-replaced inlines don't generate transformable boxes.
     return style.transform.list != 0 and not box.hidden and (style.display != WEB_INLINE or web_out_of_flow(style.position) or box.width > 0 or box.height > 0)

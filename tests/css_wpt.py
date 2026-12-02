@@ -20,6 +20,7 @@ REFTESTS = (
     ("css-conditional/at-supports-029.html", "css-conditional/at-supports-027-ref.html"),
     ("css-conditional/at-media-001.html", "css-conditional/at-supports-001-ref.html"),
     ("css-conditional/at-media-whitespace-optional-001.html", "css-conditional/reference/background-lime.html"),
+    ("css-cascade/all-prop-inherit-color.html", "css-cascade/reference/ref-green-text.html"),
     ("selectors/not-links.html", "selectors/not-links-ref.html"),
     ("selectors/is-where-pseudo-elements.html", "selectors/is-where-pseudo-elements-ref.html"),
     *((f"selectors/selectors-4/lang-{n:03d}.html", "selectors/selectors-4/lang-000-ref.html")
