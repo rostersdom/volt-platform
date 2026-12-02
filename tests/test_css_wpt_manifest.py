@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from css_wpt import pinned_tree
+from css_wpt_api import ApiUnavailable, harness_scripts, parse_harness_result
 from css_wpt_manifest import Case, classify, compare, read_cases, resource_status
 
 
@@ -111,7 +112,28 @@ class CssWptManifest(unittest.TestCase):
             self.assertFalse((tree / "test.html.headers").exists())
         with patch("css_wpt.REVISION", "0" * 40), self.assertRaisesRegex(ValueError, "WPT checkout"):
             with pinned_tree(self.root):
-                self.fail("an unpinned checkout was accepted")
+                    self.fail("an unpinned checkout was accepted")
+
+    def test_feature_api_adapter_keeps_scripts_and_assertion_failures(self):
+        markup = ('<script src="/resources/testharness.js"></script>'
+                  '<script src="/resources/testharnessreport.js"></script>'
+                  '<script>test(() => assert_true(1 < 2));</script>')
+        self.assertEqual(harness_scripts(markup), ['test(() => assert_true(1 < 2));'])
+        for invalid in (markup.replace('testharnessreport.js', 'other.js'),
+                        markup + '<div id="testElement"></div>',
+                        markup + '<script type="module">test(() => false);</script>',
+                        markup + '<script>unfinished'):
+            with self.assertRaises(ApiUnavailable):
+                harness_scripts(invalid)
+        payload = [0, None, [["first", 0, None], ["second", 1, "expected true"]]]
+        status, _, details = parse_harness_result(json.dumps(payload))
+        self.assertEqual(status, "FAIL")
+        self.assertEqual(details["subtests"], payload[2])
+        self.assertEqual(parse_harness_result('[0,null,[["only",0,null]]]')[0], "ASSERTIONS_OK")
+        for broken in ('[0,null,[]]', '[0,null,[["only",-1,null]]]', '[0,null,[["only",0,null]]',
+                       '[1,"harness error",[["only",0,null]]]'):
+            self.assertEqual(parse_harness_result(broken)[0], "ERROR")
+        self.assertEqual(parse_harness_result('[1,"harness error",[]]')[:2], ("ERROR", "harness error"))
 
     def test_match_alternatives_and_mismatch_references_all_count(self):
         case = Case("reftest", "a.html", "/a.html", (("/b", "=="), ("/c", "=="), ("/d", "!=")), {})

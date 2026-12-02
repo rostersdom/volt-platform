@@ -16,8 +16,12 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { ELEMENTS = 64, ID_BYTES = 256, TEXT_BYTES = 4096, SCRIPTS = 16, CODE_BYTES = 65536,
-       CSS_QUERY_BYTES = 4096 };
+enum { ELEMENTS = 64, ID_BYTES = 256, TEXT_BYTES = 4096, SCRIPTS = 16, CSS_QUERY_BYTES = 4096 };
+#ifdef VOLT_WPT_DIAGNOSTIC
+enum { CODE_BYTES = 262144 };
+#else
+enum { CODE_BYTES = 65536 };
+#endif
 static struct { int64_t node, length; int modified; unsigned char text[TEXT_BYTES]; } elements[ELEMENTS];
 static size_t element_count;
 static char code[CODE_BYTES + 1];

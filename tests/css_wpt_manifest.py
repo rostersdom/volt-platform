@@ -20,6 +20,7 @@ from urllib.parse import quote, unquote, urlsplit
 from xml.parsers import expat
 
 from css_wpt import REVISION, ROOT, pinned_tree, verify_checkout
+from css_wpt_api import build_api_worker, run_api_cases
 
 
 # Canonical digest of the css/ test entries (not support or spec records) from
@@ -310,7 +311,9 @@ def main():
     parser.add_argument("wpt", type=Path, help=f"full checkout at {REVISION}")
     parser.add_argument("--manifest", type=Path, help="default: MANIFEST.json in the checkout")
     parser.add_argument("--report", type=Path, required=True, help="write the complete JSON report")
-    parser.add_argument("--inventory", action="store_true", help="list all tests without rendering")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inventory", action="store_true", help="list all tests without rendering")
+    mode.add_argument("--quickjs-dir", type=Path, help="also diagnose the synchronous CSS.supports testharness family")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     args = parser.parse_args()
     root = args.wpt.resolve()
@@ -321,6 +324,7 @@ def main():
         cases = read_cases(args.manifest or root / "MANIFEST.json")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))
+    api_results = {}
     if args.inventory:
         results = [("NOTRUN", "inventory only")] * len(cases)
     else:
@@ -329,18 +333,23 @@ def main():
                 binary = Path(directory) / "render"
                 subprocess.run([ROOT / "volt", "tests/fixtures/browser_css_wpt.volt", "-o", binary],
                                cwd=ROOT, timeout=60, check=True)
+                if args.quickjs_dir:
+                    api = build_api_worker(Path(directory), args.quickjs_dir.resolve())
+                    api_results = run_api_cases(tree, cases, api)
                 results = run_cases(tree, cases, binary, args.jobs)
         except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
             parser.error(str(error))
     modules = defaultdict(Counter)
     tests = []
+    totals = Counter()
     for case, (status, reason) in zip(cases, results):
+        status, reason, details = api_results.get((case.kind, case.url), (status, reason, {}))
         module = case.path.split("/", 2)[1]
         modules[module][status] += 1
-        tests.append({"url": case.url, "type": case.kind, "status": status, "reason": reason})
-    totals = Counter(status for status, _ in results)
-    report = {"schema": 2, "wpt_revision": REVISION, "css_manifest_sha256": CSS_MANIFEST_SHA256,
-              "viewport": VIEWPORT, "inventory_only": args.inventory,
+        totals[status] += 1
+        tests.append({"url": case.url, "type": case.kind, "status": status, "reason": reason, **details})
+    report = {"schema": 3, "wpt_revision": REVISION, "css_manifest_sha256": CSS_MANIFEST_SHA256,
+              "viewport": VIEWPORT, "inventory_only": args.inventory, "css_supports_testharness": bool(args.quickjs_dir),
               "total": len(cases), "by_type": Counter(case.kind for case in cases),
               "results": totals, "modules": modules, "tests": tests}
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
