@@ -259,14 +259,14 @@ article.unlayered { background:#775522 }
         self.assertEqual([image.rgb(10, y) for y in (8, 24, 40, 56, 72)],
                          [0x227755, 0x335588, 0x884477, 0x116688, 0x775522])
 
-    def test_cascade_layers_respect_csp_and_do_not_fetch_imports(self):
+    def test_cascade_layers_respect_csp_for_stylesheets_and_imports(self):
         seen = []
         documents = {
             '/': ('text/html', b'<style>@layer theme;</style><link rel="stylesheet" href="allowed.css">'
                   b'<body style="background:blue">'),
             '/allowed.css': ('text/css', b'@layer base,theme; @import url("extra.css") layer(theme);'
-                             b'@layer theme { body { background:#227755 } }'
                              b'@layer base { body { background:red } }'),
+            '/extra.css': ('text/css', b'body { background:#227755 }'),
         }
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -290,7 +290,7 @@ article.unlayered { background:#775522 }
         with http.server.HTTPServer(('127.0.0.1', 0), Handler) as server, self.running(server):
             image = self.render(f'http://127.0.0.1:{server.server_port}/')
         self.assertEqual(image.rgb(100, 100), 0x227755)
-        self.assertEqual(seen, ['/', '/allowed.css'])
+        self.assertEqual(seen, ['/', '/allowed.css', '/extra.css'])
 
     def test_custom_property_cycles_invalid_values_and_token_boundaries(self):
         image = self.render('''<style>body {margin:0; --yes:#338899}
@@ -1135,10 +1135,13 @@ img {{ display:{display}; width:40px; height:auto }}</style>
 
     def test_reflow_recascades_media_and_preserves_link_targets(self):
         (self.site / "responsive.css").write_text('''
+@import "narrow.css" (max-width:480px);
 body { margin:0; --card:#840020; }
 main { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:52px; gap:12px; }
 main > a { padding:10px; background:var(--card); }
-@media (max-width:480px) { main { grid-template-columns:1fr; grid-template-rows:48px 64px; --card:#005580; } }
+''', encoding="utf-8")
+        (self.site / "narrow.css").write_text('''
+body main { grid-template-columns:1fr; grid-template-rows:48px 64px; --card:#005580; }
 ''', encoding="utf-8")
         page = self.site / "responsive.html"
         page.write_text('''<link rel="stylesheet" href="responsive.css"><body>
@@ -1164,6 +1167,100 @@ main > a { padding:10px; background:var(--card); }
         baseline = self.render('<style>body { background:#d7e3ef; margin:0; }</style><body>Missing image</body>')
         self.assertEqual(image.rgb(630, 470), 0xD7E3EF)
         self.assertEqual(image.pixels, baseline.pixels)
+
+    def test_css_imports_follow_stylesheet_urls_order_and_conditions(self):
+        requests = []
+        routes = {
+            "/page": ("text/html", '<style>body{margin:0}@import "/late.css";</style>'
+                      '<style>@media screen{@import "/nested-invalid.css";}@import "/late-after-group.css";</style>'
+                      '<style>@layer base, override; @import "/start.css";'
+                      '@import "/false.css" supports(unknown: nope);'
+                      '@import "/narrow.css" (width < 200px); .own{background:#a06030}</style>'
+                      '<link rel="stylesheet" href="/linked.css">'
+                      '<style>@import "/missing.css" layer(early); @import "/layers.css" layer(later);'
+                      '@import "/anonymous.css" layer;'
+                      '@layer later {.layered{background:#336688}.strong{background:red!important}}'
+                      '@layer early {.layered{background:red}.strong{background:#984488!important}}'
+                      '</style>'
+                      '<div class="nested"></div><div class="own"></div><div class="linked"></div>'
+                      '<div class="layered"></div><div class="strong"></div><div class="anonymous"></div>'),
+            "/start.css": (None, "/styles/base.css"),
+            "/styles/base.css": ("text/css", '@import url(nested/first.css); @import "/styles/base.css";'
+                                 'div{width:20px;height:20px} .own{background:red}'),
+            "/styles/nested/first.css": ("text/css", '@import "second.css" supports(display:block); .nested{background:#208050}'),
+            "/styles/nested/second.css": ("text/css", '.nested{background:red}'),
+            "/linked.css": ("text/css", '@import url("/linked-extra.css") supports((display:block));'),
+            "/linked-extra.css": ("text/css", '.linked{background:#305080}'),
+            "/narrow.css": ("text/css", '.nested {width:40px}'),
+            "/missing.css": ("text/plain", '.strong{background:red!important}'),
+            "/layers.css": ("text/css", '@import "/in-layer.css" layer(inner); .anonymous{background:red}'),
+            "/in-layer.css": ("text/css", '.layered{background:red}'),
+            "/anonymous.css": ("text/css", '.anonymous{background:#227755}'),
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                mime, content = routes.get(self.path, ("text/css", 'div {background:red!important}'))
+                if mime is None:
+                    self.send_response(302)
+                    self.send_header("Location", content)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                data = content.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server, self.running(server):
+            result = self.render(f"http://127.0.0.1:{server.server_port}/page")
+        self.assertEqual([result.rgb(10, y) for y in (10, 30, 50)], [0x208050, 0xA06030, 0x305080])
+        self.assertEqual([result.rgb(10, y) for y in (70, 90, 110)], [0x336688, 0x984488, 0x227755])
+        self.assertEqual(result.rgb(25, 10), 0xFFFFFF)
+        self.assertEqual(requests.count("/styles/base.css"), 1)
+        self.assertIn("/styles/nested/second.css", requests)
+        self.assertIn("/in-layer.css", requests)
+        self.assertIn("/missing.css", requests)
+        self.assertNotIn("/late.css", requests)
+        self.assertNotIn("/nested-invalid.css", requests)
+        self.assertNotIn("/late-after-group.css", requests)
+        self.assertNotIn("/false.css", requests)
+
+    def test_css_imports_share_asset_policy_for_local_and_http_pages(self):
+        folder = self.site / "styles"
+        folder.mkdir()
+        (folder / "linked.css").write_text('@import "nested.css"; @import "../top.css"; @import "../../outside.css";')
+        (folder / "nested.css").write_text('body{margin:0;--paper:#208050}')
+        (self.site / "top.css").write_text('body{background:var(--paper)}')
+        (self.directory / "outside.css").write_text('body{background:red!important}')
+        self.assertEqual(self.render('<link rel="stylesheet" href="styles/linked.css">').rgb(10, 10), 0x208050)
+
+        requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                data = b'<style>@import "/should-not-load.css"; body{background:#208050}</style>'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server, self.running(server):
+            url = f"http://127.0.0.1:{server.server_port}/page"
+            self.assertEqual(self.render(url).rgb(10, 10), 0x208050)
+        self.assertEqual(requests, ["/page"])
 
     def test_http_assets_follow_only_same_origin_redirects(self):
         requests = []

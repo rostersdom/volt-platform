@@ -267,6 +267,9 @@ unsafe fn web_has_viewport_units(p: ptr<char>, length: i64) -> bool:
 
 # Each source has its own parser boundary so a broken sheet cannot swallow the next.
 unsafe fn browser_sheet_add(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char>, length: i64, media: bool, bounds: CssMediaRange) -> i64:
+    return browser_sheet_add_layer(sheet, bytes, length, media, bounds, 0)
+
+unsafe fn browser_sheet_add_layer(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char>, length: i64, media: bool, bounds: CssMediaRange, layer: i64) -> i64:
     let start: i64 = sheet.source.len
     if length < 0 or length > CSS_STYLESHEET_LIMIT - start: return -7
     let target: ptr<char> = sheet.source.data as ptr<char>
@@ -286,7 +289,7 @@ unsafe fn browser_sheet_add(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char>, len
     let tables: CssBuffers = CssBuffers(buffer_data(&sheet.rules), 1024, buffer_data(&sheet.selectors), 4096, buffer_data(&sheet.declarations), 8192)
     let first: i64 = start
     if length >= 3 and (bytes[0] as i64) == 239 and (bytes[1] as i64) == 187 and (bytes[2] as i64) == 191: first += 3
-    let parsed: i64 = css_parse_range(target, first, start + length, &tables, &sheet.counts, media, callback(web_supports_condition), &sheet.layers, bounds, &keyframes)
+    let parsed: i64 = css_parse_range(target, first, start + length, &tables, &sheet.counts, media, callback(web_supports_condition), &sheet.layers, bounds, &keyframes, layer)
     if parsed >= 0:
         let ranges: ptr<CssKeyframesRange> = buffer_data(&keyframes)
         for k in 0..buffer_len(&keyframes):
@@ -1190,7 +1193,10 @@ unsafe fn web_supports_operand(p: ptr<char>, at: ptr<i64>, end: i64, depth: i64)
         # A balanced unfamiliar condition is false, but a broken logical condition is not negatable.
         if p[left] == '(' or (right - left > 3 and css_range_equal(p as string, left, 3, "not") and css_trivia(p, left + 3, right) > left + 3): return -1
         return 0
-    let delimiter: i64 = colon + 1
+    return web_supports_declaration(p, left, right)
+
+unsafe fn web_supports_declaration(p: ptr<char>, left: i64, right: i64) -> i64:
+    let delimiter: i64 = left
     if css_find_delimiter(p, &delimiter, right, ';', ';') != right: return -1
     let next: i64 = left
     let declaration: CssDeclaration

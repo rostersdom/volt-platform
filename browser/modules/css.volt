@@ -1663,7 +1663,7 @@ unsafe fn css_parse(source: string, buffers: ptr<CssBuffers>) -> i64:
     defer buffer_free(&layers)
     let disabled: fnptr<(ptr<char>, i64, i64) -> i64>
     let p: ptr<char> = source as ptr<char>
-    let count: i64 = css_parse_range(p, 0, length, buffers, &counts, false, disabled, &layers, css_all_media(), 0 as ptr<Buffer<CssKeyframesRange>>)
+    let count: i64 = css_parse_range(p, 0, length, buffers, &counts, false, disabled, &layers, css_all_media(), 0 as ptr<Buffer<CssKeyframesRange>>, 0)
     if count >= 0:
         let ranks: [1025]i64
         css_rank_layers(p, &layers, 0, 0, buffers.rules, count, &ranks[0])
@@ -1961,7 +1961,7 @@ unsafe fn css_media_range(p: ptr<char>, start: i64, end: i64, bounds: ptr<CssMed
         first = false
     return i == end and not first
 
-unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<CssBuffers>, counts: ptr<CssParseCounts>, conditions: bool, supports: fnptr<(ptr<char>, i64, i64) -> i64>, layers: ptr<Buffer<CssLayer>>, bounds: CssMediaRange, keyframes: ptr<Buffer<CssKeyframesRange>>) -> i64:
+unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<CssBuffers>, counts: ptr<CssParseCounts>, conditions: bool, supports: fnptr<(ptr<char>, i64, i64) -> i64>, layers: ptr<Buffer<CssLayer>>, bounds: CssMediaRange, keyframes: ptr<Buffer<CssKeyframesRange>>, layer: i64) -> i64:
     let position: i64 = start
     let rule_count: i64 = counts.rule_count
     let selector_count: i64 = counts.selector_count
@@ -1969,7 +1969,6 @@ unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<Cs
     let end: i64 = length
     let groups: [8]CssGroup
     let depth: i64 = 0
-    let layer: i64 = 0
     while position < end or depth > 0:
         css_skip_space(p, &position, end)
         if position >= end:
