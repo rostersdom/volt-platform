@@ -4,6 +4,7 @@ import base64
 from array import array
 from contextlib import contextmanager
 import ctypes
+from functools import partial
 import gzip
 import http.server
 import os
@@ -1320,6 +1321,73 @@ body main { grid-template-columns:1fr; grid-template-rows:48px 64px; --card:#005
             url = f"http://127.0.0.1:{server.server_port}/page"
             self.assertEqual(self.render(url).rgb(10, 10), 0x208050)
         self.assertEqual(requests, ["/page"])
+
+    def test_xhtml_uses_xml_tree_case_and_decoded_styles(self):
+        xhtml = '''<?xml version="1.0"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="fr"><head><title>XHTML CSS</title>
+<style><![CDATA[
+body {margin:0} div {width:20px;height:20px;background:red}
+#green[data-ink="A&amp;B"]:lang(fr) {background:#227755}
+DIV, [DATA-INK] {background:red!important}
+.tag + div {background:#225577}
+span {display:block;height:20px;width:20px;background:red}
+span:first-of-type {background:#227755}
+gadget, IMG::before {display:block;height:20px;width:20px;background:#225577}
+IMG::before {content:''}
+]]></style><style>div.note { background: &#x23;775599 }</style></head><body>
+<div id="green" data-ink="A&amp;amp;B"/><div class="tag" style="display:none"/><div/><div class="note"/>
+<style xmlns="" style="display:none">div { background:red !important }</style>
+<TEMPLATE><style>.extra{background:#227755 !important}</style></TEMPLATE><div class="extra"/>
+<span xmlns="" style="display:none"/><span/>
+<gadget xmlns="urn:example"/><IMG/>
+</body></html>'''
+        (self.site / "page.xht").write_text(xhtml, encoding="utf-8")
+        (self.site / "invalid.xht").write_text(xhtml.replace('<div/>', '<div>'), encoding="utf-8")
+        (self.site / "dtd.xht").write_text('''<!DOCTYPE html [<!ENTITY label "Example">]>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>&label;</body></html>''', encoding="utf-8")
+        (self.site / "unresolved.xht").write_text('''<!DOCTYPE html SYSTEM "urn:example:legacy-xhtml">
+<html xmlns="http://www.w3.org/1999/xhtml"><body title="One&nbsp;Two"/></html>''', encoding="utf-8")
+        charset_page = '''<html xmlns="http://www.w3.org/1999/xhtml"><head>
+<style>body{margin:0}div{width:20px;height:20px;background:red}[title="café"]{background:#227755}</style>
+</head><body><div title="café"/></body></html>'''
+        (self.site / "latin.xht").write_bytes(charset_page.encode('iso-8859-1'))
+        # XML_DefaultCurrent may split an entity between callbacks while transcoding.
+        attributes = ''.join(f'<span style="display:none" title="{"a" * n}&amp;b"/>' for n in range(1008, 1033))
+        (self.site / "wide.xht").write_bytes(xhtml.replace('<IMG/>', '<IMG/>' + attributes).encode('utf-16'))
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            extensions_map = {".xht": "application/xhtml+xml"}
+
+            def guess_type(self, path):
+                if Path(path).name == "latin.xht":
+                    return 'application/xhtml+xml; charset="ISO-8859-1" ; profile=example'
+                return super().guess_type(path)
+
+            def log_message(self, *_):
+                pass
+
+        handler = partial(Handler, directory=self.site)
+        with http.server.HTTPServer(("127.0.0.1", 0), handler) as server, self.running(server):
+            origin = f"http://127.0.0.1:{server.server_port}"
+            image = self.render(origin + "/page.xht")
+            self.assertEqual([image.rgb(10, y) for y in range(10, 131, 20)],
+                             [0x227755, 0x225577, 0x775599, 0x227755, 0x227755, 0x225577, 0x225577])
+            self.assertEqual(self.render(origin + "/latin.xht").rgb(10, 10), 0x227755)
+            self.assertEqual(self.render(origin + "/wide.xht").pixels, image.pixels)
+            checked = subprocess.run([str(self.binary), "--check", origin + "/page.xht"],
+                                     capture_output=True, text=True, timeout=6)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            output = self.site / "invalid.png"
+            for name in ("invalid.xht", "dtd.xht", "unresolved.xht"):
+                with self.subTest(name=name):
+                    result = subprocess.run([str(self.binary), "--screenshot", str(output), origin + "/" + name],
+                                            capture_output=True, text=True, timeout=6)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertFalse(output.exists())
+        result = subprocess.run([str(self.binary), "--screenshot", str(output), str(self.site / "page.xht")],
+                                capture_output=True, text=True, timeout=6)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(Screenshot(output).pixels, image.pixels)
 
     def test_http_assets_follow_only_same_origin_redirects(self):
         requests = []

@@ -378,22 +378,17 @@ unsafe fn css_range_equal(source: string, start: i64, length: i64, value: string
         i += 1
     return true
 
-unsafe fn css_html_range_equal(css_source: string, css_start: i64, html_source: string, html_start: i64, length: i64) -> bool:
-    let p: ptr<char> = css_source as ptr<char>
-    let q: ptr<char> = html_source as ptr<char>
-    let i: i64 = 0
-    while i < length:
-        let a: i64 = p[css_start + i] as i64
-        let b: i64 = q[html_start + i] as i64
-        if a >= 65 and a <= 90: a += 32
-        if b >= 65 and b <= 90: b += 32
-        if a != b: return false
-        i += 1
-    return true
-
 unsafe fn css_html_tag_equal(css_source: string, css_start: i64, css_length: i64, html_source: string, node: ptr<HtmlNode>) -> bool:
     if node.name_length != css_length: return false
-    return css_html_range_equal(css_source, css_start, html_node_name(html_source, node) as string, 0, css_length)
+    return css_bytes_equal((css_source as ptr<char>) + css_start, html_node_name(html_source, node), css_length, not node.xml)
+
+unsafe fn css_same_element_type(source: string, a: ptr<HtmlNode>, b: ptr<HtmlNode>) -> bool:
+    if a.name_length != b.name_length or a.namespace_length != b.namespace_length: return false
+    if (a.foreign and not b.foreign) or (b.foreign and not a.foreign): return false
+    let prefix: i64 = a.namespace_length
+    let left: ptr<char> = html_node_name(source, a) - prefix
+    let right: ptr<char> = html_node_name(source, b) - prefix
+    return css_bytes_equal(left, right, prefix + a.name_length, not a.xml)
 
 unsafe fn css_find_html_attribute(html_source: string, node: ptr<HtmlNode>, attributes: ptr<HtmlAttribute>, name: string) -> i64:
     let i: i64 = 0
@@ -492,7 +487,7 @@ unsafe fn css_attribute_matches(source: string, start: i64, end: i64, html_sourc
         let a: i64 = 0
         while a < node.attribute_count:
             let item: ptr<HtmlAttribute> = &attributes[node.attribute_start + a]
-            if item.name_length == name_length and css_html_range_equal(source, name, html_source, item.name_start, name_length):
+            if item.name_length == name_length and css_bytes_equal(p + name, (html_source as ptr<char>) + item.name_start, name_length, not item.decoded):
                 attr = item
                 break
             a += 1
@@ -533,6 +528,7 @@ unsafe fn css_attribute_matches(source: string, start: i64, end: i64, html_sourc
         if css_trim_start(p, i + 1, end) != end: return false
     if node == (0 as ptr<HtmlNode>): return true
     let text: ptr<char> = (html_source as ptr<char>) + attr.value_start
+    if attr.decoded: return css_attribute_value(text, attr.value_length, p + value, length, op, insensitive)
     i = 0
     while i < attr.value_length and text[i] != '&': i += 1
     if i == attr.value_length: return css_attribute_value(text, attr.value_length, p + value, length, op, insensitive)
@@ -622,7 +618,7 @@ unsafe fn css_sibling_position(context: ptr<CssMatchContext>, node: ptr<HtmlNode
         if neighbor < 0: return position
         if neighbor >= context.node_count: return -1
         let sibling: ptr<HtmlNode> = &context.nodes[neighbor]
-        if sibling.kind == HTML_ELEMENT and (not typed or (node.name_length == sibling.name_length and css_bytes_equal(html_node_name(context.html_source, node), html_node_name(context.html_source, sibling), node.name_length, true))):
+        if sibling.kind == HTML_ELEMENT and (not typed or css_same_element_type(context.html_source, node, sibling)):
             position += 1
             if position == limit: return position
         if reverse: neighbor = sibling.next_sibling
@@ -828,13 +824,16 @@ unsafe fn css_lang_element(node: ptr<HtmlNode>, context: ptr<CssMatchContext>, o
             work[0] = -1
             return -1
         work[0] -= 1
-        let attr: i64 = css_find_html_attribute(context.html_source, current, context.attributes, "lang")
+        let attr: i64 = -1
+        if current.xml: attr = css_find_html_attribute(context.html_source, current, context.attributes, "xml:lang")
+        if attr < 0 and not current.foreign: attr = css_find_html_attribute(context.html_source, current, context.attributes, "lang")
         if attr >= 0:
             let language: ptr<HtmlAttribute> = &context.attributes[attr]
             if not language.has_value or language.value_length == 0: return 0
             let text: [256]char
             let length: i64 = language.value_length
             let source: ptr<char> = (context.html_source as ptr<char>) + language.value_start
+            if language.decoded: return css_lang_normalize(source, length, false, out)
             let size: i64 = html_decode_range(source, length, 0, length, &text[0], 256)
             return css_lang_normalize(&text[0], size, false, out)
         if current.parent < 0 or current.parent >= index: return -1
@@ -1208,7 +1207,7 @@ unsafe fn css_collect_style_attribute(context: ptr<CssCascadeContext>, output: p
     let attr: ptr<HtmlAttribute> = &context.attributes[index]
     if not attr.has_value: return false
     # shortcut: ignore oversized style attributes until declaration parsing can read directly from the DOM range.
-    let length: i64 = html_decode_range(context.html_source as ptr<char>, html_length, attr.value_start, attr.value_length, output, 4097)
+    let length: i64 = html_decode_attribute_range(context.html_source as ptr<char>, html_length, attr, output, 4097)
     if length <= 0: return false
     let source: string = output as string
     let position: i64 = 0
@@ -1480,7 +1479,7 @@ unsafe fn css_flow_list(context: ptr<CssLayoutContext>, parent_index: i64, curso
                 child_display = 2
             if nodes[child].kind == HTML_TEXT_NODE:
                 let decoded: ptr<char> = scratch.data
-                let length: i64 = html_decode_range(context.html_source as ptr<char>, scratch.source_length, nodes[child].text_start, nodes[child].text_length, decoded, scratch.capacity)
+                let length: i64 = html_decode_text_range(context.html_source as ptr<char>, scratch.source_length, &nodes[child], 0, decoded, scratch.capacity)
                 if length < 0: return length
                 let emit: i64 = css_flow_text(context, cursor, child, decoded, length)
                 if emit < 0: return emit

@@ -169,6 +169,14 @@ apps/bin/browser --screenshot apps/bin/layout.png examples/layout.html
   Сопоставление сторон пока только горизонтальное, слева направо.
 
 Стили загружаются из `<link rel="stylesheet">`, `<style>` и атрибутов `style`.
+Статический XHTML загружается как `application/xhtml+xml` по HTTP(S) или из
+локальных файлов `.xht` и `.xhtml`. XML-парсер сохраняет регистр имён,
+самозакрывающиеся элементы, `xml:lang`, CDATA и стандартные ссылки XML.
+Поддерживаются кодировки Expat UTF-8, UTF-16 (включая LE/BE), ISO-8859-1
+и US-ASCII; при HTTP учитывается параметр `charset`.
+XHTML не исполняет сценарии; внутренние DTD отклоняются, внешние DTD не
+загружаются, `xml-stylesheet` и именованные сущности из XHTML DTD не
+поддерживаются. SVG/MathML и CSS-селекторы пространств имён не реализованы.
 Для `<img>` поддерживаются PNG, JPEG и WebP, `object-fit`, исходные пропорции и
 текст `alt` при недоступном ресурсе. Сетевые ресурсы ограничены исходной схемой,
 хостом и портом страницы, включая перенаправления. Локальные файлы загружаются
@@ -190,7 +198,7 @@ Chromium или WebKit. Внешние библиотеки выполняют �
 | Задача | Код и функции VOLT | Внешние библиотеки |
 | --- | --- | --- |
 | Загрузка страницы | `browser_controller_navigate_url`, `browser_load_http_peer` в [контроллере](../browser/modules/browser_controller.volt); `dns_resolve_ipv4` в [DNS](../vstd/dns.volt), `http_connect` в [HTTP](../vstd/http.volt) | DNS — `getaddrinfo` из libc; HTTPS — `SSL_connect`, `SSL_read`, `SSL_write` из OpenSSL 3 в [TLS-модуле](../vstd/tls.volt). |
-| HTML, CSS и раскладка | `html_parse` в [общем HTML-парсере](../vstd/html.volt), `css_parse` в [CSS-модуле](../browser/modules/css.volt), `browser_layout_visual` в [контроллере](../browser/modules/browser_controller.volt) | Парсеры и раскладка — код проекта, а не внешний веб-движок. |
+| HTML, XHTML, CSS и раскладка | `html_parse` в [HTML-парсере](../vstd/html.volt), `browser_xhtml_parse` в [адаптере XHTML](../browser/modules/browser_xhtml.volt), `css_parse` в [CSS-модуле](../browser/modules/css.volt), `browser_layout_visual` в [контроллере](../browser/modules/browser_controller.volt) | Expat разбирает XML; каскад, раскладка и нативный HTML-парсер — код проекта. |
 | Текст, изображения и окно | `browser_draw_document` в [отрисовке](../browser/modules/browser_document.volt); `--check` без снимка использует `paint_document_fragments_on` в [программном рендерере](../browser/modules/paint.volt) | Pango измеряет текст, Cairo рисует, SDL2 показывает кадр. Cairo, TurboJPEG и libwebp декодируют изображения, zlib распаковывает gzip. |
 | JavaScript и видео | `browser_js_prepare` в [контроллере](../browser/modules/browser_controller.volt), `browser_video_stream_append` в [плеере](../browser/modules/browser_video.volt) | Duktape или QuickJS-NG для JS и FFmpeg/libav для видео и звука работают в отдельных [воркерах](../browser/workers/) с libseccomp. |
 | Локальный поиск | `browser_search_add` и `browser_search_query` в [индексе](../tools/modules/browser_search.volt) | `volt-search` читает только переданные файлы и не обращается к сети. |
@@ -198,7 +206,7 @@ Chromium или WebKit. Внешние библиотеки выполняют �
 **Лицензии внешних зависимостей.** Все перечисленные библиотеки — общего
 назначения и не содержат кода браузерных движков (Chromium/Blink, WebKit, Gecko,
 Servo и их форков). Их лицензии: SDL2 — zlib; Cairo — LGPL-2.1 или MPL-1.1;
-Pango и GLib/gobject — LGPL-2.1+; OpenSSL 3 — Apache-2.0; zlib — zlib;
+Pango и GLib/gobject — LGPL-2.1+; OpenSSL 3 — Apache-2.0; zlib — zlib; Expat — MIT;
 libwebp — BSD-3-Clause; libjpeg-turbo (TurboJPEG) — BSD-3-Clause и IJG;
 Duktape и QuickJS-NG — MIT; FFmpeg/libav — LGPL-2.1+; libseccomp — LGPL-2.1;
 libc (`getaddrinfo`) — glibc, LGPL-2.1+. Динамическая компоновка сохраняет

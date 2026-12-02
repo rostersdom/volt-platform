@@ -95,7 +95,7 @@ unsafe fn browser_policy_meta(policy: ptr<BrowserPolicy>, source: string, nodes:
             if equity >= 0 and attributes[equity].has_value:
                 let name: [65]char
                 let attr: ptr<HtmlAttribute> = &attributes[equity]
-                let size: i64 = html_decode_range(p, total, attr.value_start, attr.value_length, &name[0], 65)
+                let size: i64 = html_decode_attribute_range(p, total, attr, &name[0], 65)
                 let begin: i64 = css_trim_start(&name[0], 0, max(0, size))
                 let end: i64 = css_trim_end(&name[0], begin, max(0, size))
                 if size == -7 or (size > 0 and http_frame_equal(&name[0], begin, end, "content-security-policy")):
@@ -105,7 +105,7 @@ unsafe fn browser_policy_meta(policy: ptr<BrowserPolicy>, source: string, nodes:
                     if content >= 0 and attributes[content].has_value:
                         attr = &attributes[content]
                         let text: [8193]char
-                        let length: i64 = html_decode_range(p, total, attr.value_start, attr.value_length, &text[0], 8193)
+                        let length: i64 = html_decode_attribute_range(p, total, attr, &text[0], 8193)
                         if length >= 0: browser_policy_read(policy, &text[0], 0, length)
                         else:
                             policy.block_styles = true

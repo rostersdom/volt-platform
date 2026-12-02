@@ -90,7 +90,7 @@ Python 3 нужен только для тестов и замеров. Необ
 ### Браузер VOLT
 
 Браузер открывает локальные HTML-файлы, HTTP и HTTPS. Для сборки нужны пакеты
-разработки SDL2, Cairo, PangoCairo, OpenSSL 3, zlib, libwebp и TurboJPEG 3.
+разработки SDL2, Cairo, PangoCairo, OpenSSL 3, zlib, Expat, libwebp и TurboJPEG 3.
 VOLT разбирает HTML и CSS и рассчитывает геометрию документа. Cairo и Pango
 рисуют интерфейс и пропорциональный текст, а SDL2 выводит кадр в окно.
 

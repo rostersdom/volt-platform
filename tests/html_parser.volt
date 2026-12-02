@@ -39,7 +39,7 @@ fn main() -> i64:
     unsafe: attribute_small_result = html_decode_attribute(source, &attributes[0], &attribute_small[0], 1)
     if attribute_small_result != -7:
         panic("html decoded attribute bound")
-    let boolean_attribute: HtmlAttribute = HtmlAttribute(1, 0, 8, 0, 0, false)
+    let boolean_attribute: HtmlAttribute = HtmlAttribute(1, 0, 8, 0, 0, false, false)
     let boolean_result: i64 = 0
     unsafe: boolean_result = html_decode_attribute("disabled", &boolean_attribute, &attribute_small[0], 1)
     if boolean_result != -22:

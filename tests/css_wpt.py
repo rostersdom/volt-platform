@@ -21,6 +21,9 @@ REFTESTS = (
     ("css-conditional/at-media-001.html", "css-conditional/at-supports-001-ref.html"),
     ("css-conditional/at-media-whitespace-optional-001.html", "css-conditional/reference/background-lime.html"),
     ("css-cascade/all-prop-inherit-color.html", "css-cascade/reference/ref-green-text.html"),
+    ("css-cascade/import-conditional-002.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
+    *((f"css-cascade/revert-layer-{n:03d}.html", "css-cascade/reference/ref-filled-green-100px-square.xht")
+      for n in (1, 2, 3, 5, 7, 9, 12)),
     ("selectors/not-links.html", "selectors/not-links-ref.html"),
     ("selectors/is-where-pseudo-elements.html", "selectors/is-where-pseudo-elements-ref.html"),
     *((f"selectors/selectors-4/lang-{n:03d}.html", "selectors/selectors-4/lang-000-ref.html")

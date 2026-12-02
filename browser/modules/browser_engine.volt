@@ -104,7 +104,7 @@ unsafe fn browser_find_anchor(page: ptr<BrowserPage>, name: string) -> i64:
                 index = css_find_html_attribute(page.source, node, page.attributes, "name")
             if index >= 0:
                 let attr: ptr<HtmlAttribute> = &page.attributes[index]
-                if attr.has_value and html_decode_range(source, source_length, attr.value_start, attr.value_length, &decoded[0], 8193) > 0:
+                if attr.has_value and html_decode_attribute_range(source, source_length, attr, &decoded[0], 8193) > 0:
                     if (&decoded[0]) as string == name:
                         # Scrolling cannot bring a viewport-fixed target into view.
                         if positions != (0 as ptr<WebScrollPosition>) and positions[i].fixed_root > 0: return -1

@@ -81,7 +81,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake nasm pkg-config ca-certificates curl \
             libsdl2-dev libcairo2-dev libpango1.0-dev \
-            libssl-dev zlib1g-dev libwebp-dev \
+            libssl-dev zlib1g-dev libwebp-dev libexpat1-dev \
             openssl fontconfig fonts-dejavu-core
 
       - name: Configure grayscale antialiasing
@@ -159,6 +159,7 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_all_inherit_applies_to_noninherited_properties_but_not_custom_properties
           --require-test browser_visual.BrowserVisual.test_variable_rollback_rebuilds_cycles_for_changed_expressions
           --require-test browser_visual.BrowserVisual.test_margin_collapse_respects_body_overflow_propagation_and_generated_first_box
+          --require-test browser_visual.BrowserVisual.test_xhtml_uses_xml_tree_case_and_decoded_styles
 
       - name: Run native CSS pixel and hit regressions
         run: >

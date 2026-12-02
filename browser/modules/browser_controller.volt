@@ -14,12 +14,14 @@ use browser_policy
 use browser_gzip
 use browser_identity
 use browser_youtube_transport
+use browser_xhtml
 const BROWSER_CONTROLLER_WIDTH: i64 = BROWSER_ENGINE_VIEW_WIDTH
 const BROWSER_CONTROLLER_HEIGHT: i64 = BROWSER_ENGINE_VIEW_HEIGHT
 const BROWSER_HTTP_HEADER_LIMIT: i64 = HTTP_HEADER_LIMIT
 const BROWSER_HTTP_RESPONSE_LIMIT: i64 = HTML_DOCUMENT_LIMIT + BROWSER_HTTP_HEADER_LIMIT
 const BROWSER_HTTP_STATUS_BASE: i64 = 2000
 const BROWSER_HTTP_SCRIPT: i64 = 4
+const BROWSER_HTTP_DOCUMENT: i64 = 5
 const BROWSER_SCRIPT_BODY_LIMIT: i64 = 32768
 const BROWSER_SCRIPT_REQUEST_LIMIT: i64 = 24
 
@@ -184,7 +186,16 @@ unsafe fn browser_parse_url(url: string, host: ptr<char>, target: ptr<char>, por
 unsafe fn browser_http_token_byte(c: i64) -> bool:
     return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 33 or c == 35 or c == 36 or c == 37 or c == 38 or c == 39 or c == 42 or c == 43 or c == 45 or c == 46 or c == 94 or c == 95 or c == 96 or c == 124 or c == 126
 
-unsafe fn browser_http_is_type(p: ptr<char>, start: i64, end: i64, expected: string, utf8_only: bool) -> bool:
+unsafe fn browser_xml_charset(p: ptr<char>, start: i64, end: i64) -> string:
+    if http_frame_equal(p, start, end, "utf-8"): return "UTF-8"
+    if http_frame_equal(p, start, end, "utf-16"): return "UTF-16"
+    if http_frame_equal(p, start, end, "utf-16le"): return "UTF-16LE"
+    if http_frame_equal(p, start, end, "utf-16be"): return "UTF-16BE"
+    if http_frame_equal(p, start, end, "iso-8859-1"): return "ISO-8859-1"
+    if http_frame_equal(p, start, end, "us-ascii"): return "US-ASCII"
+    return ""
+
+unsafe fn browser_http_is_type(p: ptr<char>, start: i64, end: i64, expected: string, utf8_only: bool, xml_charset: ptr<string>) -> bool:
     let i: i64 = start
     while i < end and (p[i] == ' ' or p[i] == '\t'): i += 1
     let length: i64 = __volt_strlen(expected)
@@ -203,7 +214,7 @@ unsafe fn browser_http_is_type(p: ptr<char>, start: i64, end: i64, expected: str
             let name: i64 = i
             while i < end and browser_http_token_byte(p[i] as i64): i += 1
             if i == name: return false
-            let charset: bool = utf8_only and http_frame_equal(p, name, i, "charset")
+            let charset: bool = (utf8_only or xml_charset != (0 as ptr<string>)) and http_frame_equal(p, name, i, "charset")
             while i < end and (p[i] == ' ' or p[i] == '\t'): i += 1
             if i >= end or p[i] != '=': return false
             i += 1
@@ -222,14 +233,17 @@ unsafe fn browser_http_is_type(p: ptr<char>, start: i64, end: i64, expected: str
                 while i < end and browser_http_token_byte(p[i] as i64): i += 1
                 if i == value: return false
             if charset:
-                if charset_seen or not http_frame_equal(p, value, i, "utf-8"): return false
+                if charset_seen: return false
+                if utf8_only:
+                    if not http_frame_equal(p, value, i, "utf-8"): return false
+                else:
+                    xml_charset[0] = browser_xml_charset(p, value, i)
+                    if xml_charset[0] == "": return false
                 charset_seen = true
             if quoted: i += 1
             checked += 1
-            if utf8_only:
-                while i < end and (p[i] == ' ' or p[i] == '\t'): i += 1
-                if i < end and (p[i] != ';' or i + 1 == end): return false
-            elif i < end and p[i] != ';' and p[i] != ' ' and p[i] != '\t': return false
+            while i < end and (p[i] == ' ' or p[i] == '\t'): i += 1
+            if i < end and (p[i] != ';' or (utf8_only and css_trim_start(p, i + 1, end) == end)): return false
             if i < end and p[i] == ';': i += 1
     return checked > 0
 
@@ -285,13 +299,19 @@ unsafe fn browser_http_decode_chunks(response: ptr<ByteBuffer>, p: ptr<char>, st
     return 0
 
 struct BrowserHttpMedia:
-    kind: i64                # 1 stylesheet, 2 raster image, 3 direct video, 4 classic script
+    kind: i64                # 1 stylesheet, 2 raster image, 3 direct video, 4 classic script, 5 document
     mime: string
+    charset: string
 
-unsafe fn browser_http_media(p: ptr<char>, start: i64, end: i64, kind: i64) -> string:
+unsafe fn browser_http_media(p: ptr<char>, start: i64, end: i64, media: ptr<BrowserHttpMedia>) -> string:
+    let kind: i64 = media.kind
+    if kind == BROWSER_HTTP_DOCUMENT:
+        if browser_http_is_type(p, start, end, "text/html", false, 0 as ptr<string>): return "text/html"
+        if browser_http_is_type(p, start, end, "application/xhtml+xml", false, &media.charset): return "application/xhtml+xml"
+        return ""
     if kind == BROWSER_HTTP_SCRIPT:
-        if browser_http_is_type(p, start, end, "text/javascript", true): return "text/javascript"
-        if browser_http_is_type(p, start, end, "application/javascript", true): return "application/javascript"
+        if browser_http_is_type(p, start, end, "text/javascript", true, 0 as ptr<string>): return "text/javascript"
+        if browser_http_is_type(p, start, end, "application/javascript", true, 0 as ptr<string>): return "application/javascript"
         return ""
     let stop: i64 = start
     while stop < end and p[stop] != ';': stop += 1
@@ -401,9 +421,9 @@ unsafe fn browser_http_response(response: ptr<ByteBuffer>, transfer: ptr<HttpTra
             if content_type_seen: return -22
             content_type_seen = true
             if status_out[0] == 200:
-                if media == (0 as ptr<BrowserHttpMedia>): content_type_html = browser_http_is_type(p, value_start, end, "text/html", false)
+                if media == (0 as ptr<BrowserHttpMedia>): content_type_html = browser_http_is_type(p, value_start, end, "text/html", false, 0 as ptr<string>)
                 else:
-                    media.mime = browser_http_media(p, value_start, value_end, media.kind)
+                    media.mime = browser_http_media(p, value_start, value_end, media)
                     content_type_html = media.mime != ""
         elif is_content_encoding:
             if content_encoding_seen or value_start == value_end: return -22
@@ -787,7 +807,7 @@ unsafe fn browser_video_request_open(request: ptr<BrowserVideoRequest>) -> i64:
     defer bytes_free(&buffer)
     let transfer: HttpTransfer = HttpTransfer(request.deadline, &request.state, BROWSER_VIDEO_BYTES + BROWSER_HTTP_HEADER_LIMIT, BROWSER_VIDEO_BYTES, false, false)
     let policy: BrowserPolicy
-    let media: BrowserHttpMedia = BrowserHttpMedia(3, "")
+    let media: BrowserHttpMedia = BrowserHttpMedia(3, "", "")
     let loaded: i64 = 0
     if request.youtube: loaded = browser_youtube_fetch(target, &buffer, &transfer, &media)
     else: loaded = browser_load_http_policy(target, &buffer, 0 as ptr<char>, &transfer, &policy, &media)
@@ -834,7 +854,7 @@ unsafe fn browser_video_source(page: ptr<BrowserPage>, node: i64, target: ptr<ch
             if index >= 0 and page.attributes[index].has_value:
                 let href: [8193]char
                 let attr: ptr<HtmlAttribute> = &page.attributes[index]
-                let length: i64 = html_decode_range(page.source as ptr<char>, source_length, attr.value_start, attr.value_length, &href[0], 8193)
+                let length: i64 = html_decode_attribute_range(page.source as ptr<char>, source_length, attr, &href[0], 8193)
                 if length > 0:
                     let start: i64 = css_trim_start(&href[0], 0, length)
                     href[css_trim_end(&href[0], start, length)] = '\0'
@@ -946,7 +966,7 @@ unsafe fn browser_media_attribute(page: ptr<BrowserPage>, node: i64, bounds: ptr
     if index < 0 or not page.attributes[index].has_value: return true
     let media: [513]char
     let attr: ptr<HtmlAttribute> = &page.attributes[index]
-    let n: i64 = html_decode_range(page.source as ptr<char>, size, attr.value_start, attr.value_length, &media[0], 513)
+    let n: i64 = html_decode_attribute_range(page.source as ptr<char>, size, attr, &media[0], 513)
     if n < 0: return false
     let start: i64 = css_trim_start(&media[0], 0, n)
     return start == n or css_media_range(&media[0], start, n, bounds)
@@ -1105,7 +1125,7 @@ unsafe fn browser_collect_css(load: ptr<BrowserCssLoad>, source: ptr<BrowserCssS
             if not browser_css_target(load.page, source, (&href[0]) as string, &target[0]) or browser_css_cycle(source, (&target[0]) as string): continue
             let body: ByteBuffer
             defer bytes_free(&body)
-            let media: BrowserHttpMedia = BrowserHttpMedia(1, "")
+            let media: BrowserHttpMedia = BrowserHttpMedia(1, "", "")
             let final: [8193]char
             let keep: i64 = reserved + length - at
             # Do not let an imported file displace its importer's own rules.
@@ -1166,7 +1186,7 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
         let inert: bool = false
         while tag > 0 and not inert:
             let ancestor: ptr<HtmlNode> = &page.nodes[tag]
-            inert = ancestor.name_start >= 0 and html_name_in(page.source, ancestor.name_start, ancestor.name_length, "template svg math")
+            inert = html_node_name_in(page.source, ancestor, "template svg math")
             tag = ancestor.parent
         if inert: continue
         if poster: visual.has_video = true
@@ -1182,7 +1202,7 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
         let attribute: string = "src"
         if poster: attribute = "poster"
         let limit: i64 = BROWSER_IMAGE_BYTES
-        let media: BrowserHttpMedia = BrowserHttpMedia(2, "")
+        let media: BrowserHttpMedia = BrowserHttpMedia(2, "", "")
         if link_tag:
             let rel: i64 = css_find_html_attribute(page.source, node, page.attributes, "rel")
             if rel < 0 or not css_range_equal(page.source, page.attributes[rel].value_start, page.attributes[rel].value_length, "stylesheet"): continue
@@ -1194,7 +1214,7 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
         if index < 0 or not page.attributes[index].has_value: continue
         let target: [8193]char
         let attr: ptr<HtmlAttribute> = &page.attributes[index]
-        let n: i64 = html_decode_range(source, size, attr.value_start, attr.value_length, &target[0], 8193)
+        let n: i64 = html_decode_attribute_range(source, size, attr, &target[0], 8193)
         if n <= 0: continue
         let start: i64 = css_trim_start(&target[0], 0, n)
         target[css_trim_end(&target[0], start, n)] = '\0'
@@ -1253,7 +1273,7 @@ unsafe fn browser_wrap_nodes(nodes: ptr<HtmlNode>, attributes: ptr<HtmlAttribute
         final_child = last + 1
     let before: i64 = previous
     if before >= 0 and nodes[before].kind != HTML_ELEMENT: before = nodes[before].previous_element
-    nodes[at] = HtmlNode(HTML_ELEMENT, parent, moved, final_child, -1, name, 4, -1, 0, 0, 0, 0, 0, before)
+    nodes[at] = HtmlNode(HTML_ELEMENT, parent, moved, final_child, -1, name, 4, -1, 0, 0, 0, 0, 0, before, false, false, 0)
     let child: i64 = moved
     let previous_child: i64 = -1
     while child >= 0:
@@ -1578,6 +1598,8 @@ struct BrowserScriptPeer:
 struct BrowserLoadPolicy:
     csp: ptr<BrowserPolicy>
     script_peer: ptr<BrowserScriptPeer>
+    xhtml: bool
+    charset: string
 
 unsafe fn browser_js_fetch_script(page: ptr<BrowserPage>, attr: ptr<HtmlAttribute>, length: i64, peer: ptr<BrowserScriptPeer>, response: ptr<ByteBuffer>, time: ptr<HttpTransfer>) -> i64:
     if not attr.has_value: return 0
@@ -1593,8 +1615,8 @@ unsafe fn browser_js_fetch_script(page: ptr<BrowserPage>, attr: ptr<HtmlAttribut
     if browser_resolve_href(page, (&href[first]) as string, &target[0], &path_length) <= 0: return 0
     target[browser_fragment_start((&target[0]) as string)] = '\0'
     let csp: BrowserPolicy
-    let policy: BrowserLoadPolicy = BrowserLoadPolicy(&csp, peer)
-    let media: BrowserHttpMedia = BrowserHttpMedia(BROWSER_HTTP_SCRIPT, "")
+    let policy: BrowserLoadPolicy = BrowserLoadPolicy(&csp, peer, false, "")
+    let media: BrowserHttpMedia = BrowserHttpMedia(BROWSER_HTTP_SCRIPT, "", "")
     let loaded: i64 = browser_load_http_peer((&target[0]) as string, response, 0 as ptr<char>, time, &policy, &media)
     if loaded == HTTP_CANCELLED or loaded == HTTP_TIMEOUT: return loaded
     if loaded != 0 or not browser_js_valid_text(response.data as ptr<char>, response.len - 1): return 0
@@ -1636,7 +1658,7 @@ unsafe fn browser_js_prepare(page: ptr<BrowserPage>, doc: ptr<BrowserJsDocument>
     return browser_js_begin(&page.storage.js, doc, &time, &scripts)
 
 unsafe fn browser_prepare_loaded_document(source_buffer: ptr<ByteBuffer>, url: string, page: ptr<BrowserPage>, view: BrowserViewport, transfer: ptr<HttpTransfer>, csp: ptr<BrowserPolicy>) -> i64:
-    let policy: BrowserLoadPolicy = BrowserLoadPolicy(csp, 0 as ptr<BrowserScriptPeer>)
+    let policy: BrowserLoadPolicy = BrowserLoadPolicy(csp, 0 as ptr<BrowserScriptPeer>, false, "")
     return browser_prepare_document_with_peer(source_buffer, url, page, view, transfer, &policy)
 
 unsafe fn browser_prepare_document_with_peer(source_buffer: ptr<ByteBuffer>, url: string, page: ptr<BrowserPage>, view: BrowserViewport, transfer: ptr<HttpTransfer>, load: ptr<BrowserLoadPolicy>) -> i64:
@@ -1647,12 +1669,20 @@ unsafe fn browser_prepare_document_with_peer(source_buffer: ptr<ByteBuffer>, url
     if source_buffer.data == (0 as ptr<u8>) or source_buffer.len < 1 or source_buffer.len > HTML_DOCUMENT_LIMIT + 1 or source_buffer.len > source_buffer.cap: return -22
     if source_buffer.data[source_buffer.len - 1] != 0 as u8: return -22
     let source: string = source_buffer.data as ptr<char> as string
-    if __volt_strlen(source) != source_buffer.len - 1: return -22
+    if not load.xhtml and __volt_strlen(source) != source_buffer.len - 1: return -22
     if page.storage != (0 as ptr<BrowserPageStorage>):
         page.storage.youtube_node = 0
         page.storage.youtube_media[0] = '\0'
-    let scripting: bool = page.scripts_enabled and transfer != (0 as ptr<HttpTransfer>) and not load.csp.present
-    let node_count: i64 = browser_build_tree(page, source, scripting)
+    let scripting: bool = not load.xhtml and page.scripts_enabled and transfer != (0 as ptr<HttpTransfer>) and not load.csp.present
+    let node_count: i64 = 0
+    if load.xhtml:
+        let storage: ptr<BrowserPageStorage> = page.storage
+        if storage == (0 as ptr<BrowserPageStorage>): return -22
+        node_count = browser_xhtml_parse(source_buffer, &storage.nodes, &storage.attributes, load.charset)
+        source = source_buffer.data as ptr<char> as string
+        page.nodes = buffer_data(&storage.nodes)
+        page.attributes = buffer_data(&storage.attributes)
+    else: node_count = browser_build_tree(page, source, scripting)
     if node_count < 1: return node_count
     page.source = source
     page.source_buffer = source_buffer
@@ -1668,7 +1698,7 @@ unsafe fn browser_prepare_document_with_peer(source_buffer: ptr<ByteBuffer>, url
         browser_js_close(js)
         let doc: BrowserJsDocument = BrowserJsDocument(source, page.nodes, page.attributes, node_count)
         if page.scripts_enabled or page.visual: browser_policy_meta(&policy, source, page.nodes, page.attributes, node_count)
-        if page.scripts_enabled and transfer != (0 as ptr<HttpTransfer>):
+        if not load.xhtml and page.scripts_enabled and transfer != (0 as ptr<HttpTransfer>):
             if policy.present: js.notice = BROWSER_JS_POLICY
             else: js.notice = browser_js_prepare(page, &doc, transfer, load.script_peer)
             let remaining: i64 = http_transfer_remaining(transfer)
@@ -1790,7 +1820,7 @@ unsafe fn browser_youtube_response(buffer: ptr<ByteBuffer>, transfer: ptr<HttpTr
     return browser_http_body(buffer, offset, transfer.body_bytes)
 
 unsafe fn browser_load_http_policy(url: string, buffer: ptr<ByteBuffer>, final_address: ptr<char>, transfer: ptr<HttpTransfer>, csp: ptr<BrowserPolicy>, media: ptr<BrowserHttpMedia>) -> i64:
-    let policy: BrowserLoadPolicy = BrowserLoadPolicy(csp, 0 as ptr<BrowserScriptPeer>)
+    let policy: BrowserLoadPolicy = BrowserLoadPolicy(csp, 0 as ptr<BrowserScriptPeer>, false, "")
     return browser_load_http_peer(url, buffer, final_address, transfer, &policy, media)
 
 unsafe fn browser_load_http_peer(url: string, buffer: ptr<ByteBuffer>, final_address: ptr<char>, transfer: ptr<HttpTransfer>, policy: ptr<BrowserLoadPolicy>, media: ptr<BrowserHttpMedia>) -> i64:
@@ -1912,7 +1942,7 @@ unsafe fn browser_load_http_peer(url: string, buffer: ptr<ByteBuffer>, final_add
                 if browser_resolve_href(&base, (&location[0]) as string, &next_url[0], &path_length) <= 0: return -22
             elif browser_resolve_location(current_address, (&location[0]) as string, &next_url[0]) < 0: return -22
             let next_address: string = (&next_url[0]) as string
-            if not script and media != (0 as ptr<BrowserHttpMedia>) and not browser_same_origin(url, next_address): return -13
+            if not script and media != (0 as ptr<BrowserHttpMedia>) and media.kind != BROWSER_HTTP_DOCUMENT and not browser_same_origin(url, next_address): return -13
             let next_length: i64 = __volt_strlen(next_address)
             let fragment: i64 = browser_fragment_start(current_address)
             let suffix: string = (&current_url[fragment]) as string
@@ -2049,9 +2079,13 @@ unsafe fn browser_fetch_source(path: string, source_buffer: ptr<ByteBuffer>, out
         out.resource_length = 10
         return 0
     if browser_web_prefix(path) > 0:
-        let policy: BrowserLoadPolicy = BrowserLoadPolicy(&out.csp, &out.script_peer)
-        let status: i64 = browser_load_http_peer(path, source_buffer, final_address, transfer, &policy, 0 as ptr<BrowserHttpMedia>)
-        if status == 0: out.resource_length = browser_fragment_start(final_address as string)
+        let policy: BrowserLoadPolicy = BrowserLoadPolicy(&out.csp, &out.script_peer, false, "")
+        let media: BrowserHttpMedia = BrowserHttpMedia(BROWSER_HTTP_DOCUMENT, "", "")
+        let status: i64 = browser_load_http_peer(path, source_buffer, final_address, transfer, &policy, &media)
+        if status == 0:
+            out.xhtml = media.mime == "application/xhtml+xml"
+            out.charset = media.charset
+            out.resource_length = browser_fragment_start(final_address as string)
         return status
     let file_length: i64 = n
     if known_length >= 0:
@@ -2083,6 +2117,7 @@ unsafe fn browser_fetch_source(path: string, source_buffer: ptr<ByteBuffer>, out
     source_buffer.len += 1
     browser_copy_address(final_address, path)
     out.resource_length = file_length
+    out.xhtml = (file_length >= 4 and css_range_equal(path, file_length - 4, 4, ".xht")) or (file_length >= 6 and css_range_equal(path, file_length - 6, 6, ".xhtml"))
     return 0
 
 unsafe fn browser_present_pixels(renderer: ptr<char>, pixels: ptr<u32>, width: i64, height: i64) -> i64:
@@ -2129,6 +2164,8 @@ struct BrowserSource:
     resource_length: i64
     csp: BrowserPolicy
     script_peer: BrowserScriptPeer
+    xhtml: bool
+    charset: string
 
 unsafe fn browser_load_candidate(page: ptr<BrowserPage>, buffer: ptr<ByteBuffer>, url: string, known_length: i64, view: BrowserViewport, transfer: ptr<HttpTransfer>) -> i64:
     let source: BrowserSource
@@ -2142,7 +2179,7 @@ unsafe fn browser_load_candidate(page: ptr<BrowserPage>, buffer: ptr<ByteBuffer>
         if browser_youtube_view_id(address) != "": network = 0 as ptr<HttpTransfer>
         let peer: ptr<BrowserScriptPeer> = 0 as ptr<BrowserScriptPeer>
         if browser_web_prefix(address) > 0: peer = &source.script_peer
-        let policy: BrowserLoadPolicy = BrowserLoadPolicy(&source.csp, peer)
+        let policy: BrowserLoadPolicy = BrowserLoadPolicy(&source.csp, peer, source.xhtml, source.charset)
         status = browser_prepare_document_with_peer(buffer, address, page, view, network, &policy)
     if status == 0: status = min(0, http_transfer_remaining(transfer))
     if status < 0:

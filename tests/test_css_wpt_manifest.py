@@ -69,6 +69,29 @@ class CssWptManifest(unittest.TestCase):
         self.assertEqual(classify(Case("crashtest", "crash.html", "/crash.html", (), {"testdriver": True}), inspect),
                          ("NOTRUN", "requires testdriver"))
 
+    def test_xhtml_inspection_distinguishes_actual_elements_from_cdata(self):
+        path = self.root / "test.xht"
+        root = '<h:html xmlns:h="http://www.w3.org/1999/xhtml">'
+        path.write_text(root + '<h:style><![CDATA[div::before{content:"<script>"}]]></h:style></h:html>')
+        self.assertEqual(resource_status(self.root, "/test.xht"), ("", ""))
+        for markup in ('<h:script/>', '<h:div onclick="run()"/>', '<h:html class="reftest-wait"/>',
+                       '<svg xmlns="http://www.w3.org/2000/svg"/>', '<?xml-stylesheet href="style.css"?>'):
+            with self.subTest(markup=markup):
+                path.write_text(root + markup + '</h:html>')
+                self.assertEqual(resource_status(self.root, "/test.xht")[0], "NOTRUN")
+        path.write_text(root + '<h:link rel="match" href="another.xht"/></h:html>')
+        self.assertEqual(resource_status(self.root, "/test.xht", reference=True)[0], "NOTRUN")
+        path.write_text(root + '<h:div></h:html>')
+        self.assertEqual(resource_status(self.root, "/test.xht")[0], "ERROR")
+        path.write_text('<!DOCTYPE h:html SYSTEM "urn:example:legacy-xhtml">' + root +
+                        '<h:div title="One&nbsp;Two"/></h:html>')
+        self.assertEqual(resource_status(self.root, "/test.xht"), ("NOTRUN", "requires XML DTD entity resolution"))
+        for encoding in ("Shift_JIS", "ISO-8859-2", "unknown-test-encoding"):
+            path.write_text(f'<?xml version="1.0" encoding="{encoding}"?>{root}</h:html>')
+            self.assertEqual(resource_status(self.root, "/test.xht")[0], "NOTRUN")
+        path.write_text(root + '<h:object data="example.html"/></h:html>')
+        self.assertEqual(resource_status(self.root, "/test.xht"), ("NOTRUN", "requires embedded content lifecycle"))
+
     def test_pinned_tree_ignores_edited_files_and_untracked_sidecars(self):
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=self.root, text=True, stderr=subprocess.PIPE)

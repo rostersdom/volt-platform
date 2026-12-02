@@ -9,7 +9,7 @@ Groups (explicit allow-lists, see CORE_SUITES/BROWSER_SUITES below):
                    display, no SDL2, no browser native stack (also runs
                    `make verify-bootstrap` first, as a required step)
   --group browser  the suites that need the native browser stack (SDL2 at
-                   link time, plus Cairo, Pango, OpenSSL 3, zlib, libwebp,
+                   link time, plus Cairo, Pango, OpenSSL 3, zlib, Expat, libwebp,
                    TurboJPEG 3) and/or a (dummy) display
   --group all      every suite (default; includes verify-bootstrap)
 
@@ -68,7 +68,7 @@ CORE_SUITES = (
 
 # BROWSER_SUITES need the native browser stack and/or a (dummy) display:
 # SDL2 at link time (anything importing vstd/sdl.volt gets `link "-lSDL2"`),
-# plus Cairo, Pango, OpenSSL 3, zlib, libwebp and TurboJPEG 3 for the full
+# plus Cairo, Pango, OpenSSL 3, zlib, Expat, libwebp and TurboJPEG 3 for the full
 # browser app.
 BROWSER_SUITES = (
     # browser_* suites exercise the browser app/modules directly.

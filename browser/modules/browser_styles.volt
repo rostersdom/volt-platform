@@ -1675,16 +1675,17 @@ unsafe fn web_index_siblings(layout: ptr<CssLayoutContext>, order: ptr<CssSiblin
         if node.kind != HTML_ELEMENT: continue
         order[i].index = 1
         if node.previous_element >= 0: order[i].index += order[node.previous_element].index
-        # Index type positions by (parent, ASCII-folded tag), with a bounded probe on collisions.
+        # Index type positions by parent, namespace and tag; only HTML names are folded.
         let bucket: i64 = node.parent & (size - 1)
-        let name: ptr<char> = html_node_name(layout.html_source, node)
-        for j in 0..node.name_length:
+        if node.foreign: bucket = (bucket + 1) & (size - 1)
+        let name: ptr<char> = html_node_name(layout.html_source, node) - node.namespace_length
+        for j in 0..node.namespace_length + node.name_length:
             let c: i64 = name[j] as i64
-            if c >= 65 and c <= 90: c += 32
+            if not node.xml and c >= 65 and c <= 90: c += 32
             bucket = (bucket * 131 + c) & (size - 1)
         for probe in 0..32:
             let last: i64 = slots[bucket]
-            if last == 0 or (layout.nodes[last].parent == node.parent and layout.nodes[last].name_length == node.name_length and css_bytes_equal(name, html_node_name(layout.html_source, &layout.nodes[last]), node.name_length, true)):
+            if last == 0 or (layout.nodes[last].parent == node.parent and css_same_element_type(layout.html_source, node, &layout.nodes[last])):
                 slots[bucket] = i
                 order[i].previous_type = last
                 order[i].type_index = order[last].type_index + 1
@@ -1788,9 +1789,8 @@ unsafe fn web_cascade_generated(sheet: ptr<BrowserStyleSheet>, state: ptr<WebDec
 
 unsafe fn web_generated_origin(source: string, node: ptr<HtmlNode>) -> bool:
     if node.name_start < 0: return true
-    let tag: HtmlToken = HtmlToken(HTML_START_TAG, node.name_start, node.name_length, 0, 0, false)
-    if html_void_tag(source, &tag): return false
-    return not html_name_in(source, node.name_start, node.name_length, "video audio iframe object canvas textarea select svg math")
+    if not node.foreign and html_void_name(html_node_name(source, node), node.name_length, not node.xml): return false
+    return not html_node_name_in(source, node, "video audio iframe object canvas textarea select svg math")
 
 unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLayoutContext>, attributes: ptr<HtmlAttribute>, styles: ptr<BrowserStyle>, height: i64, transfer: ptr<HttpTransfer>, math: ptr<Buffer<WebMathNode>>, generated: ptr<WebGenerated>) -> i64:
     let rules: ptr<CssRule> = buffer_data(&sheet.rules)
@@ -1888,11 +1888,12 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
                 let index: i64 = css_find_html_attribute(layout.html_source, &layout.nodes[i], attributes, "style")
                 if index >= 0 and attributes[index].has_value:
                     let attr: ptr<HtmlAttribute> = &attributes[index]
-                    inline_length = html_decode_range(layout.html_source as ptr<char>, html_size, attr.value_start, attr.value_length, &inline[0], 4097)
+                    inline_length = html_decode_attribute_range(layout.html_source as ptr<char>, html_size, attr, &inline[0], 4097)
             let record: bool = sheet.has_rollback or web_has_rollback(&inline[0], inline_length)
             let handled: WebDeclarations = WebDeclarations(&winners[0], &vars, &pending, layout, i, math, &animation_names, &candidates, record, 0 as ptr<WebRollback>)
             let count: i64 = 0
             let r: i64 = 0
+            if layout.nodes[i].foreign: r = sheet.defaults
             while r < sheet.counts.rule_count:
                 let rule: ptr<CssRule> = &rules[r]
                 let index: i64 = r

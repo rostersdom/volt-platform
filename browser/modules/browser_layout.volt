@@ -341,7 +341,7 @@ unsafe fn web_image(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64, block_he
         let index: i64 = css_find_html_attribute(out.html_source, &out.nodes[node], doc.attrs, "alt")
         if index < 0 or not doc.attrs[index].has_value: return 0
         let alt: ptr<HtmlAttribute> = &doc.attrs[index]
-        let length: i64 = html_decode_range(out.html_source as ptr<char>, doc.source_length, alt.value_start, alt.value_length, doc.scratch, doc.scratch_capacity)
+        let length: i64 = html_decode_attribute_range(out.html_source as ptr<char>, doc.source_length, alt, doc.scratch, doc.scratch_capacity)
         if length <= 0: return 0
         return web_node_text(doc, flow, node, doc.scratch, length)
     let style: ptr<BrowserStyle> = &doc.styles[node]
@@ -525,7 +525,7 @@ unsafe fn web_intrinsic_text(doc: ptr<WebLayout>, node: i64, limit: i64) -> i64:
         width = web_measure(doc.metrics, style, &override.text[0], override.length).width
     elif token.kind == HTML_TEXT_NODE:
         if token.text_length > 4096: return limit
-        let length: i64 = html_decode_range(out.html_source as ptr<char>, doc.source_length, token.text_start, token.text_length, doc.scratch, doc.scratch_capacity)
+        let length: i64 = html_decode_text_range(out.html_source as ptr<char>, doc.source_length, token, 0, doc.scratch, doc.scratch_capacity)
         if length > 0: width = web_measure(doc.metrics, style, doc.scratch, length).width
     else:
         let child: i64 = out.nodes[node].first_child
@@ -534,7 +534,7 @@ unsafe fn web_intrinsic_text(doc: ptr<WebLayout>, node: i64, limit: i64) -> i64:
             if doc.styles[child].display != 0 and not web_out_of_flow(doc.styles[child].position):
                 # shortcut: simple text-only fit-content boxes, including the default button.
                 if item.kind != HTML_TEXT_NODE or item.text_length > 4096: return limit
-                let length: i64 = html_decode_range(out.html_source as ptr<char>, doc.source_length, item.text_start, item.text_length, doc.scratch, doc.scratch_capacity)
+                let length: i64 = html_decode_text_range(out.html_source as ptr<char>, doc.source_length, item, 0, doc.scratch, doc.scratch_capacity)
                 if length > 0: width += web_measure(doc.metrics, &doc.styles[child], doc.scratch, length).width
             child = item.next_sibling
     let block_width: i64 = 0
@@ -567,7 +567,7 @@ unsafe fn web_anonymous_item(doc: ptr<WebLayout>, node: i64) -> bool:
     while i < token.text_length and css_space(text[i]): i += 1
     if i == token.text_length: return false
     if text[i] != '&': return true
-    let length: i64 = html_decode_range(out.html_source as ptr<char>, doc.source_length, token.text_start + i, token.text_length - i, doc.scratch, doc.scratch_capacity)
+    let length: i64 = html_decode_text_range(out.html_source as ptr<char>, doc.source_length, token, i, doc.scratch, doc.scratch_capacity)
     if length < 0: return true
     for j in 0..length:
         if not css_space(doc.scratch[j]): return true
@@ -1107,7 +1107,7 @@ unsafe fn web_table_tracks(doc: ptr<WebLayout>, table: i64) -> i64:
                     if out.nodes[cell].kind == HTML_ELEMENT and doc.styles[cell].display != 0 and not web_out_of_flow(doc.styles[cell].position): cells += 1
                     cell = out.nodes[cell].next_sibling
                 widest = max(widest, cells)
-            elif group < 0 and item.first_child >= 0 and item.name_start >= 0 and html_name_in(out.html_source, item.name_start, item.name_length, "tbody thead tfoot"):
+            elif group < 0 and item.first_child >= 0 and html_node_name_in(out.html_source, item, "tbody thead tfoot"):
                 group = row
                 row = item.first_child
                 continue
@@ -1292,10 +1292,10 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
 unsafe fn web_text_node(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64) -> i64:
     let out: ptr<CssLayoutContext> = doc.output
     let token: ptr<HtmlNode> = &out.nodes[node]
-    let length: i64 = html_decode_range(out.html_source as ptr<char>, doc.source_length, token.text_start, token.text_length, doc.scratch, doc.scratch_capacity)
+    let length: i64 = html_decode_text_range(out.html_source as ptr<char>, doc.source_length, token, 0, doc.scratch, doc.scratch_capacity)
     if length < 0: return length
     let start: i64 = 0
-    if length > 0 and out.nodes[token.parent].first_child == node and html_name_equal(out.html_source, &out.nodes[token.parent], "pre"):
+    if length > 0 and not token.xml and out.nodes[token.parent].first_child == node and html_name_equal(out.html_source, &out.nodes[token.parent], "pre"):
         if doc.scratch[0] == '\r': start += 1
         if start < length and doc.scratch[start] == '\n': start += 1
     return web_node_text(doc, flow, node, doc.scratch + start, length - start)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inventory every pinned WPT CSS test and diagnose static HTML reftests and crashtests."""
+"""Inventory every pinned WPT CSS test and diagnose static HTML/XHTML tests."""
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -11,11 +11,13 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
 from threading import Thread
 from urllib.parse import quote, unquote, urlsplit
+from xml.parsers import expat
 
 from css_wpt import REVISION, ROOT, pinned_tree, verify_checkout
 
@@ -24,6 +26,11 @@ from css_wpt import REVISION, ROOT, pinned_tree, verify_checkout
 # `wpt manifest --rebuild --no-download /absolute/path/to/wpt/css` at REVISION.
 CSS_MANIFEST_SHA256 = "d5a81d00510df533282b8fe23fc838227ecc176e2f1b400d55b98931bbd3d5bd"
 VIEWPORT = (800, 600)
+XHTML_EXTENSIONS = (".xht", ".xhtml")
+XHTML_NS = "http://www.w3.org/1999/xhtml\x1f"
+XML_START_TAG = re.compile(rb"""<(?:"[^"]*"|'[^']*'|[^"'<>])*>""")
+XML_UNSUPPORTED_ENTITY = re.compile(rb"&(?!#|amp;|lt;|gt;|quot;|apos;)")
+XML_ENCODINGS = {"utf-8", "utf-16", "utf-16be", "utf-16le", "iso-8859-1", "us-ascii"}
 TYPE_LIMITS = {
     "testharness": "native testharness/CSSOM adapter needed",
     "print-reftest": "print rendering needed",
@@ -85,10 +92,61 @@ class StaticMarkup(HTMLParser):
             self.reason = "requires reftest-wait lifecycle"
         if self.crashtest and "test-wait" in classes:
             self.reason = "requires test-wait lifecycle"
-        if self.crashtest and tag in ("iframe", "frame", "object", "embed"):
+        if tag in ("iframe", "frame", "object", "embed"):
             self.reason = "requires embedded content lifecycle"
         if tag == "meta" and (attrs.get("http-equiv") or "").lower() == "refresh":
             self.reason = "requires document refresh"
+
+
+class UnsupportedXhtml(Exception):
+    pass
+
+
+def inspect_xhtml(path, parser):
+    def element(name, attrs):
+        # The skipped-entity callback does not fire for references in attributes.
+        context = xml.GetInputContext()
+        if context:
+            if context.startswith((b"<\x00", b"\x00<")):
+                encoding = "utf-16-le" if context.startswith(b"<\x00") else "utf-16-be"
+                context = context.decode(encoding, errors="replace").encode()
+            tag = XML_START_TAG.match(context)
+            if tag and XML_UNSUPPORTED_ENTITY.search(tag[0]):
+                raise UnsupportedXhtml("requires XML DTD entity resolution")
+        if not name.startswith(XHTML_NS):
+            raise UnsupportedXhtml("requires XML namespaces other than XHTML")
+        parser.handle_starttag(name[len(XHTML_NS):], attrs)
+
+    def doctype(name, system, public, internal):
+        if internal:
+            raise UnsupportedXhtml("requires XML DTD processing")
+
+    def processing_instruction(target, data):
+        if target == "xml-stylesheet":
+            raise UnsupportedXhtml("requires the xml-stylesheet processing instruction")
+
+    def skipped_entity(name, parameter):
+        raise UnsupportedXhtml("requires XML DTD entity resolution")
+
+    def declaration(version, encoding, standalone):
+        if encoding and encoding.lower() not in XML_ENCODINGS:
+            raise UnsupportedXhtml("requires XML encoding " + encoding)
+
+    xml = expat.ParserCreate(namespace_separator="\x1f")
+    xml.StartElementHandler = element
+    xml.StartDoctypeDeclHandler = doctype
+    xml.ProcessingInstructionHandler = processing_instruction
+    xml.SkippedEntityHandler = skipped_entity
+    xml.XmlDeclHandler = declaration
+    try:
+        xml.Parse(path.read_bytes(), True)
+    except UnsupportedXhtml as error:
+        return "NOTRUN", str(error)
+    except LookupError as error:
+        return "NOTRUN", str(error)
+    except expat.ExpatError as error:
+        return "ERROR", f"invalid XHTML: {error}"
+    return "", ""
 
 
 def resource_status(root, url, *, reference=False, crashtest=False):
@@ -100,14 +158,19 @@ def resource_status(root, url, *, reference=False, crashtest=False):
         return "ERROR", f"missing local resource: {parts.path}"
     if parts.query or ".sub." in path.name or ".https." in path.name or path.with_name(path.name + ".headers").exists():
         return "NOTRUN", "requires WPT server parameters, substitutions, or headers"
-    if path.suffix not in (".html", ".htm"):
-        return "NOTRUN", "requires a document type other than HTML"
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if "\0" in text:
-        return "NOTRUN", "requires a non-UTF-8 markup inspector"
     parser = StaticMarkup(crashtest)
-    parser.feed(text)
-    parser.close()
+    if path.suffix in XHTML_EXTENSIONS:
+        status = inspect_xhtml(path, parser)
+        if status[0]:
+            return status
+    elif path.suffix in (".html", ".htm"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "\0" in text:
+            return "NOTRUN", "requires a non-UTF-8 HTML markup inspector"
+        parser.feed(text)
+        parser.close()
+    else:
+        return "NOTRUN", "requires a document type other than HTML or XHTML"
     if parser.reason:
         return "NOTRUN", parser.reason
     if reference and parser.references:
@@ -196,6 +259,9 @@ def compare(case, frames):
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map,
+                      **dict.fromkeys(XHTML_EXTENSIONS, "application/xhtml+xml")}
+
     def send_head(self):
         root = Path(self.directory)
         file = Path(self.translate_path(self.path)).resolve()

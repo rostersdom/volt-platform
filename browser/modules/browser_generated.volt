@@ -101,7 +101,7 @@ unsafe fn web_generated_content(p: ptr<char>, start: i64, end: i64, html: string
                 let index: i64 = css_find_html_attribute(html, node, attrs, (&key[0]) as string)
                 if index >= 0 and attrs[index].has_value:
                     let attr: ptr<HtmlAttribute> = &attrs[index]
-                    let n: i64 = html_decode_range(html as ptr<char>, html_size, attr.value_start, attr.value_length, out + used, capacity + 1 - used)
+                    let n: i64 = html_decode_attribute_range(html as ptr<char>, html_size, attr, out + used, capacity + 1 - used)
                     if n < 0: return -2
                     used += n
         else: return -2

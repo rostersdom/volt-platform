@@ -41,6 +41,9 @@ struct HtmlNode:
     text_start: i64
     text_length: i64
     previous_element: i64
+    xml: bool
+    foreign: bool
+    namespace_length: i64  # Expanded non-XHTML namespace bytes immediately precede the local name.
 
 struct HtmlAttribute:
     owner: i64
@@ -49,6 +52,7 @@ struct HtmlAttribute:
     value_start: i64
     value_length: i64
     has_value: bool
+    decoded: bool
 
 unsafe fn html_space(c: char) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
@@ -165,6 +169,7 @@ unsafe fn html_node_name(source: string, node: ptr<HtmlNode>) -> ptr<char>:
     return (source as ptr<char>) + node.name_start
 
 unsafe fn html_name_equal(source: string, node: ptr<HtmlNode>, name: string) -> bool:
+    if node.foreign: return false
     let p: ptr<char> = html_node_name(source, node)
     let q: ptr<char> = name as ptr<char>
     let n: i64 = __volt_strlen(name)
@@ -174,8 +179,9 @@ unsafe fn html_name_equal(source: string, node: ptr<HtmlNode>, name: string) -> 
     while i < n:
         let a: i64 = p[i] as i64
         let b: i64 = q[i] as i64
-        if a >= 65 and a <= 90: a += 32
-        if b >= 65 and b <= 90: b += 32
+        if not node.xml:
+            if a >= 65 and a <= 90: a += 32
+            if b >= 65 and b <= 90: b += 32
         if a != b: return false
         i += 1
     return true
@@ -189,8 +195,9 @@ unsafe fn html_attribute_name_equal(source: string, attribute: ptr<HtmlAttribute
     while i < n:
         let a: i64 = p[attribute.name_start + i] as i64
         let b: i64 = q[i] as i64
-        if a >= 65 and a <= 90: a += 32
-        if b >= 65 and b <= 90: b += 32
+        if not attribute.decoded:
+            if a >= 65 and a <= 90: a += 32
+            if b >= 65 and b <= 90: b += 32
         if a != b: return false
         i += 1
     return true
@@ -285,13 +292,29 @@ unsafe fn html_decode_range(p: ptr<char>, total: i64, start: i64, length: i64, o
     out[output] = '\0'
     return output
 
-unsafe fn html_decode_node_text(source: string, node: ptr<HtmlNode>, out: ptr<char>, capacity: i64) -> i64:
+unsafe fn html_copy_range(p: ptr<char>, total: i64, start: i64, length: i64, out: ptr<char>, capacity: i64) -> i64:
+    if start < 0 or length < 0 or start > total or length > total - start or capacity < 1: return -22
+    if length >= capacity: return -7
+    for i in 0..length: out[i] = p[start + i]
+    out[length] = '\0'
+    return length
+
+unsafe fn html_decode_text_range(p: ptr<char>, total: i64, node: ptr<HtmlNode>, offset: i64, out: ptr<char>, capacity: i64) -> i64:
     if node.kind != HTML_TEXT_NODE: return -22
-    return html_decode(source, node.text_start, node.text_length, out, capacity)
+    if offset < 0 or offset > node.text_length: return -22
+    if node.xml: return html_copy_range(p, total, node.text_start + offset, node.text_length - offset, out, capacity)
+    return html_decode_range(p, total, node.text_start + offset, node.text_length - offset, out, capacity)
+
+unsafe fn html_decode_node_text(source: string, node: ptr<HtmlNode>, out: ptr<char>, capacity: i64) -> i64:
+    return html_decode_text_range(source as ptr<char>, __volt_strlen(source), node, 0, out, capacity)
 
 unsafe fn html_decode_attribute(source: string, attribute: ptr<HtmlAttribute>, out: ptr<char>, capacity: i64) -> i64:
+    return html_decode_attribute_range(source as ptr<char>, __volt_strlen(source), attribute, out, capacity)
+
+unsafe fn html_decode_attribute_range(p: ptr<char>, total: i64, attribute: ptr<HtmlAttribute>, out: ptr<char>, capacity: i64) -> i64:
     if not attribute.has_value: return -22
-    return html_decode(source, attribute.value_start, attribute.value_length, out, capacity)
+    if attribute.decoded: return html_copy_range(p, total, attribute.value_start, attribute.value_length, out, capacity)
+    return html_decode_range(p, total, attribute.value_start, attribute.value_length, out, capacity)
 
 unsafe fn html_raw_end(source: string, start: i64, tag: string) -> i64:
     return html_raw_end_range(source as ptr<char>, __volt_strlen(source), start, tag)
@@ -332,7 +355,10 @@ unsafe fn html_token_is(source: string, token: ptr<HtmlToken>, name: string) -> 
     return true
 
 unsafe fn html_void_tag(source: string, token: ptr<HtmlToken>) -> bool:
-    return html_token_is(source, token, "area") or html_token_is(source, token, "base") or html_token_is(source, token, "br") or html_token_is(source, token, "col") or html_token_is(source, token, "embed") or html_token_is(source, token, "hr") or html_token_is(source, token, "img") or html_token_is(source, token, "input") or html_token_is(source, token, "link") or html_token_is(source, token, "meta") or html_token_is(source, token, "param") or html_token_is(source, token, "source") or html_token_is(source, token, "track") or html_token_is(source, token, "wbr")
+    return html_void_name((source as ptr<char>) + token.start, token.length, true)
+
+unsafe fn html_void_name(name: ptr<char>, length: i64, fold: bool) -> bool:
+    return html_name_list(name, length, "area base br col embed hr img input link meta param source track wbr", fold)
 
 # Builds a bounded tree. Returns node count, or a negative error.
 unsafe fn html_parse_attributes(source: string, token: ptr<HtmlToken>, owner: i64, attributes: ptr<HtmlAttribute>, used: ptr<i64>, capacity: i64) -> i64:
@@ -375,7 +401,7 @@ unsafe fn html_parse_attributes(source: string, token: ptr<HtmlToken>, owner: i6
                     if p[at] == '<' or p[at] == '\'' or p[at] == '"' or p[at] == '`' or p[at] == '=': return -22
                     at += 1
                 value_length = at - value_start
-        let candidate: HtmlAttribute = HtmlAttribute(owner, name_start, name_length, value_start, value_length, has_value)
+        let candidate: HtmlAttribute = HtmlAttribute(owner, name_start, name_length, value_start, value_length, has_value, false)
         let duplicate: bool = false
         let previous: i64 = owner_attribute_start
         while previous < used[0] and not duplicate:
@@ -389,7 +415,12 @@ unsafe fn html_parse_attributes(source: string, token: ptr<HtmlToken>, owner: i6
     return used[0] - owner_attribute_start
 
 unsafe fn html_name_in(source: string, start: i64, length: i64, names: string) -> bool:
-    let p: ptr<char> = (source as ptr<char>) + start
+    return html_name_list((source as ptr<char>) + start, length, names, true)
+
+unsafe fn html_node_name_in(source: string, node: ptr<HtmlNode>, names: string) -> bool:
+    return not node.foreign and html_name_list(html_node_name(source, node), node.name_length, names, not node.xml)
+
+unsafe fn html_name_list(p: ptr<char>, length: i64, names: string, fold: bool) -> bool:
     let q: ptr<char> = names as ptr<char>
     let at: i64 = 0
     while q[at] != '\0':
@@ -399,7 +430,7 @@ unsafe fn html_name_in(source: string, start: i64, length: i64, names: string) -
             let i: i64 = 0
             while i < length:
                 let c: i64 = p[i] as i64
-                if c >= 65 and c <= 90: c += 32
+                if fold and c >= 65 and c <= 90: c += 32
                 if c != q[first + i] as i64: break
                 i += 1
             if i == length: return true
@@ -445,7 +476,7 @@ unsafe fn html_parse_tree_mode(source: string, nodes: ptr<HtmlNode>, capacity: i
     if length > HTML_DOCUMENT_LIMIT:
         return -7
     let input: ptr<char> = source as ptr<char>
-    nodes[0] = HtmlNode(HTML_DOCUMENT, -1, -1, -1, -1, 0, 0, -1, 0, 0, 0, 0, 0, -1)
+    nodes[0] = HtmlNode(HTML_DOCUMENT, -1, -1, -1, -1, 0, 0, -1, 0, 0, 0, 0, 0, -1, false, false, 0)
     let count: i64 = 1
     let attribute_count: i64 = 0
     let stack: [128]i64
@@ -521,7 +552,7 @@ unsafe fn html_parse_tree_mode(source: string, nodes: ptr<HtmlNode>, capacity: i
                 let parent: i64 = stack[depth - 1]
                 let previous: i64 = nodes[parent].last_child
                 if previous >= 0 and nodes[previous].kind != HTML_ELEMENT: previous = nodes[previous].previous_element
-                nodes[index] = HtmlNode(HTML_TEXT_NODE, parent, -1, -1, -1, 0, 0, -1, 0, token.raw_start, token.raw_length, token.start, token.length, previous)
+                nodes[index] = HtmlNode(HTML_TEXT_NODE, parent, -1, -1, -1, 0, 0, -1, 0, token.raw_start, token.raw_length, token.start, token.length, previous, false, false, 0)
                 if kind == HTML_START_TAG:
                     nodes[index].kind = HTML_ELEMENT
                     nodes[index].name_start = token.start

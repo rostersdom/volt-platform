@@ -57,9 +57,9 @@ apps/bin/browser examples/layout.html
 ```
 
 Se necesitan las bibliotecas de desarrollo de SDL2, Cairo, Pango, OpenSSL 3,
-zlib, libwebp y TurboJPEG 3. VOLT analiza HTML y CSS y calcula el diseño;
-Cairo, Pango y SDL dibujan y muestran el resultado. No incorpora Chromium,
-WebKit ni otro navegador.
+zlib, Expat, libwebp y TurboJPEG 3. VOLT analiza HTML y CSS y calcula el diseño;
+Expat analiza el XML de XHTML, y Cairo, Pango y SDL dibujan y muestran el
+resultado. No incorpora Chromium, WebKit ni otro navegador.
 
 - **Vídeo:** Ejecuta `make browser-media` y abre
   `apps/bin/browser examples/video.html`. Un proceso opcional con FFmpeg/libav
