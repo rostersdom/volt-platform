@@ -129,6 +129,9 @@ struct BrowserStyle:
     containment: i64
     float_side: i64
     invisible: bool
+    clip: [4]i64
+    clipped: bool
+    clip_owner: i64
 
 struct WebPseudo:
     style: BrowserStyle
@@ -201,7 +204,7 @@ struct WebDeclarations:
     rollback: ptr<WebRollback>
 
 # Margin/padding sides have separate cascade slots for their shorthand and longhands.
-const WEB_FIELDS: i64 = 82
+const WEB_FIELDS: i64 = 87
 const WEB_WIN_ANIMATION: i64 = WEB_FIELDS
 const WEB_WIN_TRANSITION: i64 = WEB_WIN_ANIMATION + WEB_ANIMATION_FIELDS
 const WEB_WIN_TRANSFORM: i64 = WEB_WIN_TRANSITION + WEB_TRANSITION_FIELDS * 2
@@ -218,6 +221,8 @@ const WEB_OVERFLOW_Y: i64 = 78
 const WEB_CONTAIN_FIELD: i64 = 79
 const WEB_FLOAT_FIELD: i64 = 80
 const WEB_VISIBILITY_FIELD: i64 = 81
+const WEB_CLIP_FIELD: i64 = 82
+const WEB_CLIP_TOP: i64 = WEB_CLIP_FIELD + 1
 const WEB_BORDER_ALL: i64 = 128
 const WEB_FONT_ALL: i64 = 129
 const WEB_BACKGROUND_ALL: i64 = 130
@@ -341,28 +346,20 @@ unsafe fn browser_sheet_add_layer(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char
 
 unsafe fn web_length(p: ptr<char>, begin: i64, end: i64, math: ptr<Buffer<WebMathNode>>) -> i64:
     if web_math_function(p, begin, end) > 0: return web_math_length(web_math_read(math, p, begin, end))
-    let at: i64 = begin
-    let whole: i64 = 0
-    let digits: i64 = 0
-    while at < end and p[at] >= '0' and p[at] <= '9':
-        whole = whole * 10 + (p[at] as i64 - 48)
-        if whole > 4096: return -2
-        at += 1
-        digits += 1
-    let fraction: i64 = 0
-    let scale: i64 = 1
-    if at < end and p[at] == '.':
-        at += 1
-        while at < end and p[at] >= '0' and p[at] <= '9':
-            if scale < 100:
-                scale *= 10
-                fraction = fraction * 10 + (p[at] as i64 - 48)
-            at += 1
-            digits += 1
-    if digits == 0: return -2
-    let hundredths: i64 = whole * 100 + fraction * (100 / scale)
-    if whole == 0 and fraction == 0 and at == end: return 0
-    if css_range_equal(p as string, at, end - at, "px"): return (hundredths + 50) / 100
+    let parser: WebMathParser = WebMathParser(p, begin, end, 0, 0, 0, math)
+    let value: WebMathValue = web_math_read_number(&parser)
+    if value.kind == 0 or value.number < 0.0: return -2
+    let at: i64 = parser.at
+    if at == end:
+        if value.number == 0.0: return 0
+        return -2
+    let ratio: CssUnitRatio = css_absolute_unit(p as string, at, end - at)
+    if ratio.numerator != 0:
+        let pixels: f64 = value.number * (ratio.numerator as f64) / (ratio.denominator as f64)
+        return web_snap_pixels(pixels)
+    # Relative length handles reserve a fixed band for the magnitude.
+    if value.number >= 4097.0: return -2
+    let hundredths: i64 = (value.number * 100.0 + 0.000000001) as i64
     if css_range_equal(p as string, at, end - at, "%"): return WEB_PERCENT + hundredths
     if css_range_equal(p as string, at, end - at, "em"): return WEB_EM + hundredths
     if css_range_equal(p as string, at, end - at, "rem"): return WEB_REM + hundredths
@@ -432,7 +429,7 @@ unsafe fn web_read_inset(p: ptr<char>, start: i64, end: i64, out: ptr<i64>, math
     if start < end and (p[start] == '-' or p[start] == '+'):
         if p[start] == '-': sign = -1
         start += 1
-        if web_math_function(p, start, end) > 0: return false
+        if start == end or p[start] == '-' or p[start] == '+' or web_math_function(p, start, end) > 0: return false
     let length: i64 = web_length(p, start, end, math)
     if length < 0: return false
     out[0] = sign * length
@@ -451,6 +448,32 @@ unsafe fn web_inset_shorthand(p: ptr<char>, start: i64, end: i64, value: ptr<Web
     if count < 3: value.values[2] = value.values[0]
     if count < 4: value.values[3] = value.values[1]
     return true
+
+unsafe fn web_clip_parse(p: ptr<char>, start: i64, end: i64, values: ptr<i64>, math: ptr<Buffer<WebMathNode>>) -> bool:
+    let source: string = p as string
+    if css_range_equal(source, start, end - start, "auto"):
+        values[0] = 0
+        for i in 1..5: values[i] = WEB_INSET_AUTO
+        return true
+    if end - start < 6 or p[end - 1] != ')' or not css_range_equal(source, start, 5, "rect("): return false
+    end -= 1
+    let at: i64 = css_trivia(p, start + 5, end)
+    if at < 0: return false
+    let delimiter: i64 = at
+    if css_scan_delimiter(p, &delimiter, end, ',', ',', true) < 0: return false
+    let commas: bool = delimiter < end
+    values[0] = 1
+    for i in 1..5:
+        let stop: i64 = at
+        if commas:
+            if css_find_delimiter(p, &stop, end, ',', ',') < 0 or (i < 4 and stop == end) or (i == 4 and stop != end): return false
+        else: stop = web_component_scan(p, at, end, true)
+        if at >= stop or not web_read_inset(p, at, css_value_end(p, at, stop), &values[i], math): return false
+        if values[i] != WEB_INSET_AUTO and web_has_percentage(abs(values[i])): return false
+        if commas and stop < end: stop += 1
+        at = css_trivia(p, stop, end)
+        if at < 0: return false
+    return at == end
 
 fn web_has_percentage(length: i64) -> bool:
     if web_math_handle(length): return web_math_percentage(length)
@@ -970,6 +993,7 @@ unsafe fn web_property_field(source: string, decl: ptr<CssDeclaration>) -> i64:
     if css_property_equal(source, decl, "contain"): return WEB_CONTAIN_FIELD
     if css_property_equal(source, decl, "float"): return WEB_FLOAT_FIELD
     if css_property_equal(source, decl, "visibility"): return WEB_VISIBILITY_FIELD
+    if css_property_equal(source, decl, "clip"): return WEB_CLIP_FIELD
     return -1
 
 unsafe fn web_overflow(source: string, start: i64, end: i64) -> i64:
@@ -1052,6 +1076,7 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
     elif field == WEB_VISIBILITY_FIELD:
         if css_value_equal(source, decl, "visible"): result = 0
         elif css_value_equal(source, decl, "hidden"): result = 1
+    elif field == WEB_CLIP_FIELD: return web_clip_parse(p, start, end, &value.values[0], math)
     elif field == WEB_POSITION_FIELD:
         if css_value_equal(source, decl, "static"): result = WEB_POSITION_STATIC
         elif css_value_equal(source, decl, "relative"): result = WEB_POSITION_RELATIVE
@@ -1303,6 +1328,7 @@ unsafe fn web_choose(state: ptr<WebDeclarations>, value: ptr<WebValue>, rank: i6
             web_win(state, i, rank, value.values[0])
     elif value.field == WEB_INSET_ALL: web_win_series(state, value, rank, WEB_TOP_FIELD, 4)
     elif value.field == WEB_OVERFLOW_ALL: web_win_series(state, value, rank, WEB_OVERFLOW_X, 2)
+    elif value.field == WEB_CLIP_FIELD: web_win_series(state, value, rank, WEB_CLIP_FIELD, 5)
     elif value.field == WEB_PADDING_ALL or value.field == WEB_MARGIN_ALL:
         let side: i64 = 0
         let start: i64 = 7
@@ -1382,7 +1408,7 @@ unsafe fn web_replay_values(state: ptr<WebDeclarations>, content: ptr<WebContent
         if history[i].value.deferred or value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER:
             has_rollback = true
             break
-    let rollback: [100]WebRollback  # WEB_WINNERS
+    let rollback: [105]WebRollback  # WEB_WINNERS
     if has_rollback:
         if count > 1: qsort(history as ptr<char>, count as u64, sizeof(WebCascadeValue) as u64, callback(web_candidate_order))
         state.rollback = &rollback[0]
@@ -1498,6 +1524,7 @@ unsafe fn web_inherited(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>):
         style.underline = parent.underline
         style.whitespace = parent.whitespace
         style.invisible = parent.invisible
+        style.clip_owner = parent.clip_owner
     style.background = -1
     style.border_color = WEB_CURRENT_COLOR
     style.display = WEB_INLINE
@@ -1513,7 +1540,9 @@ unsafe fn web_inherited(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>):
     style.shrink = 100
     style.basis = WEB_AUTO
     style.position = WEB_POSITION_STATIC
-    for side in 0..4: style.inset[side] = WEB_INSET_AUTO
+    for side in 0..4:
+        style.inset[side] = WEB_INSET_AUTO
+        style.clip[side] = WEB_INSET_AUTO
     style.transition[WEB_TRANSITION_FIELDS + WEB_TRANSITION_PROPERTY] = WEB_TRANSITION_IGNORED
     style.transform.origin_x = WEB_TRANSFORM_CENTER
     style.transform.origin_y = WEB_TRANSFORM_CENTER
@@ -1613,8 +1642,16 @@ unsafe fn web_computed_field(style: ptr<BrowserStyle>, field: i64) -> i64:
     if field == WEB_CONTAIN_FIELD: return style.containment
     if field == WEB_FLOAT_FIELD: return style.float_side
     if field == WEB_VISIBILITY_FIELD: return style.invisible as i64
+    if field == WEB_CLIP_FIELD: return style.clipped as i64
+    if field >= WEB_CLIP_TOP and field < WEB_CLIP_TOP + 4: return style.clip[field - WEB_CLIP_TOP]
     if field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: return style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST]
     return style.inset[field - WEB_TOP_FIELD]
+
+unsafe fn web_bind_offset(v: i64, math: ptr<WebMathView>, font: i64, root: i64) -> i64:
+    if v == WEB_INSET_AUTO: return v
+    if web_math_handle(v): return web_math_bind(v, font, root)
+    if v < 0: return 0 - web_bind_length(0 - v, math, font, root)
+    return web_bind_length(v, math, font, root)
 
 unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners: ptr<WebWinner>, math: ptr<WebMathView>, root: ptr<i64>, is_root: bool):
     let initial: BrowserStyle
@@ -1690,14 +1727,12 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
             elif field == WEB_CONTAIN_FIELD: style.containment = v
             elif field == WEB_FLOAT_FIELD: style.float_side = v
             elif field == WEB_VISIBILITY_FIELD: style.invisible = v == 1
+            elif field == WEB_CLIP_FIELD: style.clipped = v == 1
+            elif field >= WEB_CLIP_TOP and field < WEB_CLIP_TOP + 4: style.clip[field - WEB_CLIP_TOP] = web_bind_offset(v, math, style.font, root[0])
             elif field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST] = web_bind_length(v, math, style.font, root[0])
             elif field >= WEB_TOP_FIELD and field < WEB_TOP_FIELD + 4:
                 # Unlike nonnegative sizes, inset math is allowed to evaluate below zero.
-                if web_math_handle(v): v = web_math_bind(v, style.font, root[0])
-                elif v != WEB_INSET_AUTO:
-                    if v < 0: v = 0 - web_bind_length(0 - v, math, style.font, root[0])
-                    else: v = web_bind_length(v, math, style.font, root[0])
-                style.inset[field - WEB_TOP_FIELD] = v
+                style.inset[field - WEB_TOP_FIELD] = web_bind_offset(v, math, style.font, root[0])
         field += 1
 
 unsafe fn web_index_siblings(layout: ptr<CssLayoutContext>, order: ptr<CssSiblingOrder>) -> i64:
@@ -1920,7 +1955,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
             web_var_begin(&vars, i)
             pending.storage.len = 0
             candidates.storage.len = 0
-            let winners: [100]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
+            let winners: [105]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
             let inline: [4097]char
             let inline_length: i64 = 0
             if not sheet.block_inline:
@@ -1982,6 +2017,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
             web_apply_transition(&style, parent, &winners[WEB_WIN_TRANSITION])
             if html_name_equal(layout.html_source, &layout.nodes[i], "script") or html_name_equal(layout.html_source, &layout.nodes[i], "style") or html_name_equal(layout.html_source, &layout.nodes[i], "template"):
                 style.display = 0
+            if style.display != 0 and style.clipped and web_out_of_flow(style.position): style.clip_owner = i
             # Generated flex, grid and table items need their own item algorithms.
             if count > 0 and buffer_len(&generated.entries) < WEB_GENERATED_BOX_LIMIT and (style.display == WEB_INLINE or style.display == WEB_BLOCK or style.display == WEB_FLOW_ROOT) and web_generated_origin(layout.html_source, &layout.nodes[i]):
                 let generated_status: i64 = web_cascade_generated(sheet, &handled, &hit[0], count, parsed, &style, generated, attributes, html_size, height, &root)

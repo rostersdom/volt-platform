@@ -290,6 +290,13 @@ unsafe fn browser_style_hidden(page: ptr<BrowserPage>, node: i64, kind: i64) -> 
         return pseudo == (0 as ptr<WebPseudo>) or pseudo.style.invisible
     return buffer_data(&page.storage.visual.styles)[node].invisible
 
+unsafe fn browser_clip_hit(page: ptr<BrowserPage>, styles: ptr<BrowserStyle>, owner: i64, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>, scroll_y: i64, x: i64, y: i64, math: ptr<WebMathView>) -> bool:
+    while owner > 0:
+        let clip: BrowserRect = web_clip_rect(&styles[owner], browser_project_box(page, owner, positions, scroll_y), math)
+        if not browser_visual_box_hit(clip, transforms, owner, x, y): return false
+        owner = styles[page.nodes[owner].parent].clip_owner
+    return true
+
 unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i64, y: i64, height: i64, url_out: ptr<char>, run_out: ptr<i64>) -> i64:
     if run_out != (0 as ptr<i64>): run_out[0] = -1
     if page == (0 as ptr<BrowserPage>) or x < 0 or y < 0 or y >= height or scroll_y < 0 or scroll_y > page.document_height: return -22
@@ -304,11 +311,16 @@ unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i6
     if y > 9223372036854775807 - scroll_y: return -22
     let transforms: ptr<WebTransform> = 0 as ptr<WebTransform>
     let positions: ptr<WebScrollPosition>
+    let styles: ptr<BrowserStyle>
+    let math: WebMathView
     if page.visual:
         if page.nodes == (0 as ptr<HtmlNode>) or page.storage == (0 as ptr<BrowserPageStorage>): return -22
         positions = browser_scroll_origins(page, scroll_y)
         let status: i64 = browser_project_transforms(page, positions, scroll_y, &transforms)
         if status < 0: return status
+        let visual: ptr<BrowserVisual> = &page.storage.visual
+        styles = buffer_data(&visual.styles)
+        math = WebMathView(buffer_data(&visual.math), buffer_len(&visual.math), page.layout_width, page.layout_height)
     let cursor: WebPaintCursor = browser_page_paint_cursor(page, true)
     while true:
         let entry: i64 = web_paint_next(&cursor)
@@ -335,6 +347,7 @@ unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i6
                 if not browser_hit_axis(x, fragment.clip_x, fragment.clip_width) or not browser_hit_axis(document_y, fragment.clip_y, fragment.clip_height) or not browser_hit_axis(document_y, fragment.y, line): continue
                 if fragment.line_height == 0: advance = utf8_count(page.flow_text + fragment.byte_start, fragment.byte_length) * 6
                 if not browser_hit_axis(x, fragment.x, advance): continue
+        if page.visual and styles[node].clip_owner > 0 and not browser_clip_hit(page, styles, styles[node].clip_owner, positions, transforms, scroll_y, x, y, &math): continue
         if url_out == (0 as ptr<char>):
             if run_out != (0 as ptr<i64>) and entry < 0: run_out[0] = -1 - entry
             return node

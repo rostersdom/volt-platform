@@ -417,7 +417,7 @@ unsafe fn web_align_row(doc: ptr<WebLayout>, first: i64, after: i64, row: WebRow
             elif align == WEB_ALIGN_STRETCH and style.height == WEB_AUTO and not replaced and (row.tracks == (0 as ptr<i64>) or row.height < 0):
                 let limit: i64 = web_definite_length(style.max_height, row.height, doc.math)
                 if limit >= 0 and not style.border_box:
-                    limit += web_pixels(style.padding[0], width, doc.math) + web_pixels(style.padding[2], width, doc.math) + 2 * min(32, web_pixels(style.border, width, doc.math))
+                    limit += web_pixels(style.padding[0], width, doc.math) + web_pixels(style.padding[2], width, doc.math) + 2 * web_pixels(style.border, width, doc.math)
                 let stretch: i64 = free
                 if limit >= 0: stretch = min(stretch, max(0, limit - box.height))
                 box.height += stretch
@@ -452,7 +452,7 @@ unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: Web
     let right: i64 = web_margin(style, 1, basis, doc.math)
     let top: i64 = web_margin(style, 0, basis, doc.math)
     let bottom: i64 = web_margin(style, 2, basis, doc.math)
-    let border: i64 = min(32, web_pixels(style.border, basis, doc.math))
+    let border: i64 = web_pixels(style.border, basis, doc.math)
     let pad_left: i64 = web_pixels(style.padding[3], basis, doc.math) + border
     let pad_top: i64 = web_pixels(style.padding[0], basis, doc.math) + border
     let horizontal: i64 = pad_left + web_pixels(style.padding[1], basis, doc.math) + border
@@ -575,7 +575,7 @@ unsafe fn web_anonymous_item(doc: ptr<WebLayout>, node: i64) -> bool:
 
 unsafe fn web_flex_width(doc: ptr<WebLayout>, child: i64, available: i64, main_axis: bool) -> WebFlexItem:
     let style: ptr<BrowserStyle> = &doc.styles[child]
-    let edge: i64 = web_pixels(style.padding[1], available, doc.math) + web_pixels(style.padding[3], available, doc.math) + 2 * min(32, web_pixels(style.border, available, doc.math))
+    let edge: i64 = web_pixels(style.padding[1], available, doc.math) + web_pixels(style.padding[3], available, doc.math) + 2 * web_pixels(style.border, available, doc.math)
     let margin: i64 = web_margin(style, 1, available, doc.math) + web_margin(style, 3, available, doc.math)
     let extra: i64 = edge
     if style.border_box: extra = 0
@@ -659,7 +659,7 @@ unsafe fn web_flex_measure(doc: ptr<WebLayout>, child: i64, area: WebBlock, dept
 
 unsafe fn web_flex_height(doc: ptr<WebLayout>, child: i64, width: i64, basis: i64, height: i64, depth: i64, item: ptr<WebFlexItem>) -> i64:
     let style: ptr<BrowserStyle> = &doc.styles[child]
-    let edge: i64 = web_pixels(style.padding[0], basis, doc.math) + web_pixels(style.padding[2], basis, doc.math) + 2 * min(32, web_pixels(style.border, basis, doc.math))
+    let edge: i64 = web_pixels(style.padding[0], basis, doc.math) + web_pixels(style.padding[2], basis, doc.math) + 2 * web_pixels(style.border, basis, doc.math)
     let margin: i64 = web_margin(style, 0, basis, doc.math) + web_margin(style, 2, basis, doc.math)
     let extra: i64 = edge
     if style.border_box: extra = 0
@@ -1146,7 +1146,7 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
     let pad_right: i64 = web_pixels(style.padding[1], area.basis, doc.math)
     let pad_top: i64 = web_pixels(style.padding[0], area.basis, doc.math)
     let pad_bottom: i64 = web_pixels(style.padding[2], area.basis, doc.math)
-    let border: i64 = min(32, web_pixels(style.border, area.basis, doc.math))
+    let border: i64 = web_pixels(style.border, area.basis, doc.math)
     let horizontal: i64 = pad_left + pad_right + border * 2
     let vertical: i64 = pad_top + pad_bottom + border * 2
     let available: i64 = max(0, area.width - left - right)
@@ -1235,8 +1235,11 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
     if image_tag:
         let image: ptr<BrowserImage> = browser_image_at(doc.images, node)
         if image != (0 as ptr<BrowserImage>):
+            inside.width = width - horizontal
             if height < 0:
-                if image_height < 0: image_height = max(1, inside.width * image.height / image.width)
+                if image_height < 0:
+                    image_height = 0
+                    if inside.width > 0: image_height = max(1, inside.width * image.height / image.width)
                 height = min(4096, image_height) + vertical
                 if maximum >= 0: height = min(maximum, height)
                 height = max(vertical, max(minimum, height))
@@ -1375,12 +1378,38 @@ unsafe fn web_inset_pixels(value: i64, basis: i64, math: ptr<WebMathView>) -> i6
     if basis < 0 and web_has_percentage(abs(value)): return WEB_INSET_AUTO
     if web_math_handle(value):
         let pixels: f64 = web_math_resolved(math, value, basis)
-        let rounded: i64 = (min(4096.0, abs(pixels)) + 0.5) as i64
+        let rounded: i64 = web_snap_pixels(abs(pixels))
         if pixels < 0.0: return 0 - rounded
         return rounded
     let pixels: i64 = web_pixels(abs(value), max(0, basis), math)
     if value < 0: return 0 - pixels
     return pixels
+
+unsafe fn web_clip_rect(style: ptr<BrowserStyle>, box: BrowserRect, math: ptr<WebMathView>) -> BrowserRect:
+    let top: i64 = web_inset_pixels(style.clip[0], box.h, math)
+    let right: i64 = web_inset_pixels(style.clip[1], box.w, math)
+    let bottom: i64 = web_inset_pixels(style.clip[2], box.h, math)
+    let left: i64 = web_inset_pixels(style.clip[3], box.w, math)
+    if top == WEB_INSET_AUTO: top = 0
+    if right == WEB_INSET_AUTO: right = box.w
+    if bottom == WEB_INSET_AUTO: bottom = box.h
+    if left == WEB_INSET_AUTO: left = 0
+    return BrowserRect(box.x + left, box.y + top, max(0, right - left), max(0, bottom - top))
+
+unsafe fn web_clip_overflow(doc: ptr<WebLayout>, node: i64, bounds: BrowserRect) -> i64:
+    let right: i64 = bounds.x + bounds.w
+    let bottom: i64 = bounds.y + bounds.h
+    let owner: i64 = doc.styles[node].clip_owner
+    while owner > 0:
+        let box: ptr<CssLayoutBox> = &doc.output.boxes[owner]
+        let clip: BrowserRect = web_clip_rect(&doc.styles[owner], BrowserRect(box.x, box.y, box.width, box.height), doc.math)
+        bounds.x = max(bounds.x, clip.x)
+        bounds.y = max(bounds.y, clip.y)
+        right = min(right, clip.x + clip.w)
+        bottom = min(bottom, clip.y + clip.h)
+        if right <= bounds.x or bottom <= bounds.y: return 0
+        owner = doc.styles[doc.output.nodes[owner].parent].clip_owner
+    return bottom
 
 unsafe fn web_relative_axis(start: i64, end: i64, basis: i64, math: ptr<WebMathView>) -> i64:
     let leading: i64 = web_inset_pixels(start, basis, math)
@@ -1668,17 +1697,20 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
     for node in 1..out.node_count:
         let box: ptr<CssLayoutBox> = &out.boxes[node]
         if not box.hidden:
-            if scrolls == (0 as ptr<WebScrollPosition>) or scrolls[node].fixed_root == 0: bottom = max(bottom, box.y + box.height)
+            if scrolls == (0 as ptr<WebScrollPosition>) or scrolls[node].fixed_root == 0:
+                bottom = max(bottom, web_clip_overflow(&doc, node, BrowserRect(box.x, box.y, box.width, box.height)))
             if out.nodes[node].kind == HTML_ELEMENT:
                 if not ctx.stacked and web_starts_context(&ctx.styles[node], box): ctx.stacked = true
                 if not ctx.transformed and web_transform_affects_box(&ctx.styles[node], box): ctx.transformed = true
     for index in 0..out.fragment_count:
         let run: ptr<CssFlowFragment> = &out.fragments[index]
-        if not out.boxes[run.node_index].hidden and (scrolls == (0 as ptr<WebScrollPosition>) or scrolls[run.node_index].fixed_root == 0): bottom = max(bottom, run.y + run.line_height)
+        if not out.boxes[run.node_index].hidden and (scrolls == (0 as ptr<WebScrollPosition>) or scrolls[run.node_index].fixed_root == 0):
+            bottom = max(bottom, web_clip_overflow(&doc, run.node_index, BrowserRect(run.x, run.y, run.advance, run.line_height)))
     let grid_ends: ptr<WebGridOverflow> = buffer_data(&grid_overflow)
     for i in 0..buffer_len(&grid_overflow):
         let item: WebGridOverflow = grid_ends[i]
         if scrolls == (0 as ptr<WebScrollPosition>) or scrolls[item.node].fixed_root == 0:
-            bottom = max(bottom, out.boxes[item.node].y + item.end)
+            let box: ptr<CssLayoutBox> = &out.boxes[item.node]
+            bottom = max(bottom, web_clip_overflow(&doc, item.node, BrowserRect(box.x, box.y, box.width, item.end)))
     out.boxes[0] = CssLayoutBox(0, 0, out.viewport_width, bottom, false)
     return out.node_count

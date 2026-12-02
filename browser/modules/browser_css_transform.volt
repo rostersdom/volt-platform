@@ -160,6 +160,8 @@ struct WebMatrix:
     y0: f64
 
 unsafe extern fn cairo_transform(context: ptr<char>, matrix: ptr<WebMatrix>)
+unsafe extern fn cairo_get_matrix(context: ptr<char>, matrix: ptr<WebMatrix>)
+unsafe extern fn cairo_set_matrix(context: ptr<char>, matrix: ptr<WebMatrix>)
 
 struct WebTransform:
     matrix: WebMatrix

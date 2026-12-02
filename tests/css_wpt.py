@@ -23,6 +23,11 @@ REFTESTS = (
     ("css-cascade/all-prop-inherit-color.html", "css-cascade/reference/ref-green-text.html"),
     ("css-conditional/at-supports-010.html", "css-conditional/at-supports-001-ref.html"),
     ("CSS2/positioning/position-relative-032.xht", "CSS2/positioning/position-relative-032-ref.xht"),
+    *((f"css-values/q-unit-case-insensitivity-{n:03d}.html", "reference/ref-filled-green-100px-square.xht") for n in (1, 2)),
+    *((f"css-masking/clip/clip-absolute-positioned-{n:03d}.html", "css-masking/clip/reference/clip-absolute-positioned-ref.html") for n in (1, 2)),
+    *((f"css-masking/clip/clip-negative-values-{n:03d}.html", f"css-masking/clip/reference/clip-{suffix}-ref.html")
+      for n, suffix in ((1, "full"), (2, "full"), (3, "vertical-stripe"), (4, "horizontal-stripe"))),
+    ("css-masking/clip/clip-no-stacking-context.html", "css-masking/clip/clip-no-stacking-context-ref.html"),
     ("css-cascade/import-conditional-002.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
     ("css-cascade/import-conditional-001.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
     *((f"css-cascade/revert-layer-{n:03d}.html", "css-cascade/reference/ref-filled-green-100px-square.xht")

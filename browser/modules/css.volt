@@ -382,6 +382,20 @@ unsafe fn css_range_equal(source: string, start: i64, length: i64, value: string
         i += 1
     return true
 
+struct CssUnitRatio:
+    numerator: i64
+    denominator: i64
+
+unsafe fn css_absolute_unit(source: string, start: i64, length: i64) -> CssUnitRatio:
+    if css_range_equal(source, start, length, "px"): return CssUnitRatio(1, 1)
+    if css_range_equal(source, start, length, "in"): return CssUnitRatio(96, 1)
+    if css_range_equal(source, start, length, "cm"): return CssUnitRatio(4800, 127)
+    if css_range_equal(source, start, length, "mm"): return CssUnitRatio(480, 127)
+    if css_range_equal(source, start, length, "q"): return CssUnitRatio(120, 127)
+    if css_range_equal(source, start, length, "pt"): return CssUnitRatio(4, 3)
+    if css_range_equal(source, start, length, "pc"): return CssUnitRatio(16, 1)
+    return CssUnitRatio(0, 1)
+
 unsafe fn css_html_tag_equal(css_source: string, css_start: i64, css_length: i64, html_source: string, node: ptr<HtmlNode>) -> bool:
     if node.name_length != css_length: return false
     return css_bytes_equal((css_source as ptr<char>) + css_start, html_node_name(html_source, node), css_length, not node.xml)
@@ -1865,27 +1879,13 @@ unsafe fn css_media_term(p: ptr<char>, at: ptr<i64>, end: i64) -> i64:
     if length == 0:
         if number.magnitude != 0 or number.tail: return CSS_MEDIA_BAD
         return 0
-    let numerator: i64 = 1
-    let denominator: i64 = 1
-    if css_range_equal(name, unit, length, "in"): numerator = 96
-    elif css_range_equal(name, unit, length, "cm"):
-        numerator = 4800
-        denominator = 127
-    elif css_range_equal(name, unit, length, "mm"):
-        numerator = 480
-        denominator = 127
-    elif css_range_equal(name, unit, length, "q"):
-        numerator = 120
-        denominator = 127
-    elif css_range_equal(name, unit, length, "pt"):
-        numerator = 4
-        denominator = 3
-    elif css_range_equal(name, unit, length, "pc") or css_range_equal(name, unit, length, "em") or css_range_equal(name, unit, length, "rem"):
+    let ratio: CssUnitRatio = css_absolute_unit(name, unit, length)
+    if css_range_equal(name, unit, length, "em") or css_range_equal(name, unit, length, "rem"):
         # Relative media lengths use the initial 16px font, not the document root style.
-        numerator = 16
-    elif not css_range_equal(name, unit, length, "px"): return CSS_MEDIA_BAD
-    let pixels: i64 = number.magnitude * numerator
-    let divisor: i64 = CSS_MEDIA_SCALE * denominator
+        ratio.numerator = 16
+    if ratio.numerator == 0: return CSS_MEDIA_BAD
+    let pixels: i64 = number.magnitude * ratio.numerator
+    let divisor: i64 = CSS_MEDIA_SCALE * ratio.denominator
     let whole: i64 = min(100001, pixels / divisor)
     let packed: i64 = whole * 2
     if number.tail or pixels % divisor != 0: packed += 1

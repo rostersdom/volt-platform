@@ -155,6 +155,23 @@ unsafe fn visual_check(path: string) -> i64:
     if browser_hit_test(&page, 0, 5, 5, &target[0]) <= 0 or (&target[0]) as string != "#above": panic("visible pseudo-element could not be hit")
     let reading: i64 = visual_link_node(&page, "reading")
     if page.boxes[reading].y <= 0 or browser_reading_position(&page, 0).node != page.nodes[reading].first_child: panic("invisible text affected reading anchors rather than only layout")
+    let clipped: string = "<style>body{margin:0}a{position:absolute;top:0;left:0;width:100px;height:100px}.mask{clip:rect(0,60px,60px,0);transform:translateX(10px)}.child{transform:translateX(20px)}.far{position:absolute;top:600px;left:0;width:10px;height:10px;clip:rect(0 0 0 0)}</style><a href='#below'></a><div class='mask' style='position:absolute;width:100px;height:100px;top:0;left:0'><a class='child' href='#inside'></a></div><div class='far'></div>"
+    data.len = 0
+    if http_append_text(&data, clipped) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "clipped.html", &page, 640) != 0: panic("clip layout failed")
+    if browser_hit_test(&page, 0, 69, 5, &target[0]) <= 0 or (&target[0]) as string != "#inside": panic("clipped point lost the visible descendant")
+    if browser_hit_test(&page, 0, 70, 5, &target[0]) <= 0 or (&target[0]) as string != "#below": panic("clipped ancestor leaked a hit")
+    if page.document_height != 100: panic("clipped box extended scrollable overflow")
+    let disjoint: string = "<style>body{margin:0}.parent,.child{position:absolute;left:0;width:100px;height:20px}.parent{top:0;clip:rect(0,50px,900px,0)}.child{top:850px;clip:rect(0,80px,20px,60px)}</style><div class='parent'><div class='child'></div></div>"
+    data.len = 0
+    if http_append_text(&data, disjoint) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "disjoint.html", &page, 640) != 0: panic("disjoint clips layout failed")
+    if page.document_height != 20: panic("disjoint clip chain added scrollable overflow")
+    let equal_edges: string = "<style>body{margin:0}a{position:absolute;top:0;left:0;width:20px;height:20px;clip:rect(0,calc(4.5px),20px,4.7625q);transform:scaleX(10);transform-origin:0 0}</style><a href='#bad'></a>"
+    data.len = 0
+    if http_append_text(&data, equal_edges) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "equal-edges.html", &page, 640) != 0: panic("equal clip edges layout failed")
+    if browser_hit_test(&page, 0, 44, 5, &target[0]) > 0: panic("an empty clip rectangle was clickable")
     return 0
 
 fn main() -> i64:

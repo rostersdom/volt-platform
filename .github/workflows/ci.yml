@@ -164,6 +164,12 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_margin_collapse_respects_body_overflow_propagation_and_generated_first_box
           --require-test browser_visual.BrowserVisual.test_xhtml_uses_xml_tree_case_and_decoded_styles
           --require-test browser_visual.BrowserVisual.test_visibility_hides_paint_without_removing_layout_or_visible_descendants
+          --require-test browser_visual.BrowserVisual.test_absolute_units_share_conversions_in_lengths_math_and_media
+          --require-test browser_visual.BrowserVisual.test_clip_rect_limits_positioned_paint_and_descendants_after_transforms
+          --require-test browser_visual.BrowserVisual.test_clip_rect_equivalent_absolute_edges_are_empty
+          --require-test browser_visual.BrowserVisual.test_clip_rect_applies_to_propagated_canvas_background
+          --require-test browser_visual.BrowserVisual.test_empty_clip_rect_does_not_use_visible_shadow_budget
+          --require-test browser_visual.BrowserVisual.test_thick_border_leaves_no_image_in_zero_width_content_box
 
       - name: Run native CSS pixel and hit regressions
         run: >

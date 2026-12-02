@@ -110,12 +110,13 @@ unsafe fn web_math_read_number(parser: ptr<WebMathParser>) -> WebMathValue:
         if web_math_digit(p, next, end):
             let exponent: i64 = 0
             while web_math_digit(p, next, end):
-                exponent = exponent * 10 + p[next] as i64 - 48
-                if exponent > 40: return web_math_invalid()
+                exponent = min(41, exponent * 10 + p[next] as i64 - 48)
                 next += 1
-            for power in 0..exponent:
-                if down: number *= 0.1
-                else: number *= 10.0
+            if number != 0.0:
+                if exponent > 40: return web_math_invalid()
+                for power in 0..exponent:
+                    if down: number *= 0.1
+                    else: number *= 10.0
             i = next
     if negative: number = 0.0 - number
     parser.at = i
@@ -135,7 +136,10 @@ unsafe fn web_math_literal(parser: ptr<WebMathParser>) -> WebMathValue:
     if unit == i: return value
     let name: string = p as string
     let op: i64 = 0
-    if css_range_equal(name, unit, i - unit, "px"): op = WEB_MATH_PX
+    let ratio: CssUnitRatio = css_absolute_unit(name, unit, i - unit)
+    if ratio.numerator != 0:
+        op = WEB_MATH_PX
+        value.number = value.number * (ratio.numerator as f64) / (ratio.denominator as f64)
     elif css_range_equal(name, unit, i - unit, "%"): op = WEB_MATH_PC
     elif css_range_equal(name, unit, i - unit, "em"): op = WEB_MATH_EM
     elif css_range_equal(name, unit, i - unit, "rem"): op = WEB_MATH_REM
@@ -313,5 +317,9 @@ unsafe fn web_math_resolved(view: ptr<WebMathView>, length: i64, available: i64)
     let binding: i64 = (length - WEB_MATH_LENGTH) % WEB_MATH_BIND
     return web_math_eval(view, id, WebMathBasis(max(0, available), binding / 256, binding % 256))
 
+fn web_snap_pixels(pixels: f64) -> i64:
+    # Equivalent unit conversions can land a few floating-point bits below a half pixel.
+    return (clamp(pixels, 0.0, 4096.0) + 0.5 + 0.000000000001) as i64
+
 unsafe fn web_math_pixels(view: ptr<WebMathView>, length: i64, available: i64) -> i64:
-    return (max(0.0, min(4096.0, web_math_resolved(view, length, available))) + 0.5) as i64
+    return web_snap_pixels(web_math_resolved(view, length, available))

@@ -40,6 +40,7 @@ unsafe extern fn cairo_rectangle(context: ptr<char>, x: f64, y: f64, width: f64,
 unsafe extern fn cairo_translate(context: ptr<char>, x: f64, y: f64)
 unsafe extern fn cairo_scale(context: ptr<char>, x: f64, y: f64)
 unsafe extern fn cairo_clip(context: ptr<char>)
+unsafe extern fn cairo_clip_extents(context: ptr<char>, x1: ptr<f64>, y1: ptr<f64>, x2: ptr<f64>, y2: ptr<f64>)
 unsafe extern fn cairo_set_fill_rule(context: ptr<char>, rule: i32)
 unsafe extern fn cairo_fill(context: ptr<char>)
 unsafe extern fn cairo_fill_preserve(context: ptr<char>)

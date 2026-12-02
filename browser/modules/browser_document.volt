@@ -143,21 +143,6 @@ unsafe fn browser_draw_document_at(surface: ptr<char>, page: ptr<BrowserPage>, v
     cairo_scale(cr, zoom as f64, zoom as f64)
     cairo_rectangle(cr, 0.0, 0.0, view.w as f64, view.h as f64)
     cairo_clip(cr)
-    let canvas_node: i64 = -1
-    let paint: ptr<WebAnimationPaint> = 0 as ptr<WebAnimationPaint>
-    let positions: ptr<WebScrollPosition>
-    if page.visual:
-        positions = browser_scroll_origins(page, view.y)
-        paint = browser_animation_paint(page, elapsed, next)
-        let styles: ptr<BrowserStyle> = buffer_data(&page.storage.visual.styles)
-        canvas_node = browser_canvas_background(page, styles, paint)
-        if canvas_node > 0:
-            let rect: BrowserRect = browser_project_box(page, canvas_node, positions, view.y)
-            rect.w = max(1, rect.w)
-            rect.h = max(1, rect.h)
-            let style: BrowserStyle = styles[canvas_node]
-            if paint != (0 as ptr<WebAnimationPaint>): style.background = paint[canvas_node].background
-            browser_background(cr, &style, rect)
     let layout: ptr<char> = pango_cairo_create_layout(cr)
     if layout == (0 as ptr<char>): return -12
     defer g_object_unref(layout)
@@ -168,10 +153,12 @@ unsafe fn browser_draw_document_at(surface: ptr<char>, page: ptr<BrowserPage>, v
     if page.visual:
         pango_context_set_round_glyph_positions(pango_layout_get_context(layout), 0)
         let metrics: WebMetrics = WebMetrics(layout, font, 0, 0, 0 as i32, 0 as i32)
+        let positions: ptr<WebScrollPosition> = browser_scroll_origins(page, view.y)
+        let paint: ptr<WebAnimationPaint> = browser_animation_paint(page, elapsed, next)
         let transforms: ptr<WebTransform>
         let projected: i64 = browser_project_transforms(page, positions, view.y, &transforms)
         if projected < 0: return projected
-        browser_draw_visual(cr, &metrics, page, view, canvas_node, paint, positions, transforms)
+        browser_draw_visual(cr, &metrics, page, view, paint, positions, transforms)
         if cairo_status(cr) != 0: return -22
         return 0
     pango_font_description_set_family(font, "Noto Sans Mono, DejaVu Sans Mono, Monospace" as ptr<char>)
@@ -254,7 +241,7 @@ unsafe fn browser_background(cr: ptr<char>, style: ptr<BrowserStyle>, rect: Brow
 
 unsafe fn browser_draw_visual_box(cr: ptr<char>, style: ptr<BrowserStyle>, rect: BrowserRect, clip: BrowserRect, skip_background: bool, shadow_budget: ptr<i64>, math: ptr<WebMathView>):
     if rect.w <= 0 or rect.h <= 0: return
-    let border: i64 = min(32, web_pixels(style.border, rect.w, math))
+    let border: i64 = web_pixels(style.border, rect.w, math)
     let radius: i64 = web_pixels(style.radius, rect.w, math)
     browser_shadow(cr, style, rect, radius, clip, shadow_budget)
     if rect.y >= clip.y + clip.h or rect.y + rect.h <= clip.y or rect.x >= clip.x + clip.w or rect.x + rect.w <= clip.x: return
@@ -408,16 +395,49 @@ unsafe fn browser_transform_clip(transform: ptr<WebTransform>, view: BrowserRect
     let bottom: i64 = ceil(clamp(max(max(a.y, b.y), max(c.y, d.y)), 0.0 - limit, limit))
     return BrowserRect(x, y, right - x, bottom - y)
 
-unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, view: BrowserRect, canvas_node: i64, paint: ptr<WebAnimationPaint>, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>):
+unsafe fn browser_draw_clips(cr: ptr<char>, page: ptr<BrowserPage>, styles: ptr<BrowserStyle>, owner: i64, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>, scroll_y: i64, math: ptr<WebMathView>) -> bool:
+    let base: WebMatrix
+    if transforms != (0 as ptr<WebTransform>): cairo_get_matrix(cr, &base)
+    while owner > 0:
+        let clip: BrowserRect = web_clip_rect(&styles[owner], browser_project_box(page, owner, positions, scroll_y), math)
+        if transforms != (0 as ptr<WebTransform>):
+            if transforms[owner].owner < 0: return false
+            if transforms[owner].owner > 0: cairo_transform(cr, &transforms[owner].matrix)
+        cairo_rectangle(cr, clip.x as f64, clip.y as f64, clip.w as f64, clip.h as f64)
+        cairo_clip(cr)
+        if transforms != (0 as ptr<WebTransform>): cairo_set_matrix(cr, &base)
+        if clip.w == 0 or clip.h == 0: return false
+        owner = styles[page.nodes[owner].parent].clip_owner
+    let left: f64
+    let top: f64
+    let right: f64
+    let bottom: f64
+    cairo_clip_extents(cr, &left, &top, &right, &bottom)
+    return left < right and top < bottom
+
+unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, view: BrowserRect, paint: ptr<WebAnimationPaint>, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>):
     let styles: ptr<BrowserStyle> = buffer_data(&page.storage.visual.styles)
     let generated: ptr<WebGenerated> = &page.storage.visual.generated
     let math: ptr<Buffer<WebMathNode>> = &page.storage.visual.math
     let math_view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), page.layout_width, page.layout_height)
+    let canvas_node: i64 = browser_canvas_background(page, styles, paint)
+    if canvas_node > 0:
+        let rect: BrowserRect = browser_project_box(page, canvas_node, positions, view.y)
+        rect.w = max(1, rect.w)
+        rect.h = max(1, rect.h)
+        let style: BrowserStyle = styles[canvas_node]
+        if paint != (0 as ptr<WebAnimationPaint>): style.background = paint[canvas_node].background
+        cairo_save(cr)
+        if style.clip_owner == 0 or browser_draw_clips(cr, page, styles, style.clip_owner, positions, transforms, view.y, &math_view):
+            browser_background(cr, &style, rect)
+        cairo_restore(cr)
     let shadow_budget: i64 = 524288
     let cursor: WebPaintCursor = browser_page_paint_cursor(page, false)
     let viewport: BrowserRect = BrowserRect(0, 0, view.w, view.h)
     let clip: BrowserRect = viewport
     let clip_owner: i64 = 0
+    let active_clip: i64 = 0
+    let clip_nonempty: bool = true
     let default_offset: i64 = 0 - view.y
     while true:
         let entry: i64 = web_paint_next(&cursor)
@@ -436,6 +456,15 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
             clip_owner = owner
             clip = viewport
             if owner > 0: clip = browser_transform_clip(&transforms[owner], viewport)
+        let clipping: i64 = styles[origin].clip_owner
+        if clipping != active_clip:
+            if active_clip > 0: cairo_restore(cr)
+            active_clip = clipping
+            clip_nonempty = true
+            if active_clip > 0:
+                cairo_save(cr)
+                clip_nonempty = browser_draw_clips(cr, page, styles, clipping, positions, transforms, view.y, &math_view)
+        if not clip_nonempty: continue
         if entry > 0:
             let rect: BrowserRect = browser_project_box(page, origin, positions, view.y)
             let style: ptr<BrowserStyle> = &styles[origin]
@@ -485,3 +514,4 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
         if owner > 0:
             cairo_restore(cr)
             if visible: pango_cairo_update_layout(cr, metrics.layout)
+    if active_clip > 0: cairo_restore(cr)

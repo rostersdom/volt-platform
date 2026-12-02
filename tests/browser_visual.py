@@ -137,6 +137,55 @@ aside{height:10px;width:20px;background:#446633}
         self.assertEqual([image.rgb(5, y) for y in (1, 5, 15, 25, 33, 35, 45)],
                          [0xFFFFFF, 0xFFFFFF, 0x227755, 0x225577, 0xFFFFFF, 0x775599, 0x446633])
 
+    def test_clip_rect_limits_positioned_paint_and_descendants_after_transforms(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+.outer{position:absolute;top:10px;left:10px;width:48px;height:30px;background:red;
+       clip:rect(5px, .375in, auto, 5px);transform:translateX(10px)}
+.inner{position:absolute;top:0;left:0;width:70px;height:30px;background:#227755;
+       clip:rect(-2px 35px 20px 0);transform:translateX(10px)}
+.empty{position:fixed;top:50px;width:20px;height:20px;background:red;clip:rect(0, 0, 0, 0)}
+.relative{position:relative;top:80px;top:++5px;width:20px;height:20px;background:#225577;clip:rect(0, 0, 0, 0)}
+</style><div class="outer"><div class="inner"></div></div><div class="empty"></div><div class="relative"></div>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((24, 15), (29, 14), (34, 15), (55, 29), (56, 29), (34, 30), (5, 55), (5, 85))],
+                         [0xFFFFFF, 0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF, 0xFF0000, 0xFFFFFF, 0x225577])
+
+    def test_clip_rect_equivalent_absolute_edges_are_empty(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+a{position:absolute;top:0;left:0;width:20px;height:20px;background:red;
+  clip:rect(0,calc(4.5px),20px,4.7625q);transform:scaleX(10);transform-origin:0 0}
+</style><a href="#bad"></a>''')
+        self.assertEqual(image.rgb(44, 5), 0xFFFFFF)
+
+    def test_clip_rect_applies_to_propagated_canvas_background(self):
+        image = self.render('''<!doctype html><style>
+html{position:absolute;top:0;left:0;width:100px;height:100px;
+     clip:rect(0,20px,20px,0);transform:translate(10px,5px)}
+body{margin:0;background:#227755}
+</style><body></body>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((9, 5), (10, 5), (29, 24), (30, 24), (10, 25))],
+                         [0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF, 0xFFFFFF])
+
+    def test_empty_clip_rect_does_not_use_visible_shadow_budget(self):
+        rules = '''<!doctype html><style>body{margin:0}
+.hidden{position:absolute;top:0;left:0;width:452px;height:452px;
+        clip:rect(0,0,0,0);box-shadow:0 0 12px black}
+.visible{position:absolute;top:30px;left:30px;width:20px;height:20px;
+         background:#227755;box-shadow:0 0 12px black}
+</style>'''
+        visible = '<div class="visible"></div>'
+        expected = self.render(rules + visible)
+        self.assertLess(expected.rgb(28, 40), 0xFFFFFF)
+        self.assertEqual(self.render(rules + '<div class="hidden"></div>' * 12 + visible).rgb(28, 40),
+                         expected.rgb(28, 40))
+
+    def test_thick_border_leaves_no_image_in_zero_width_content_box(self):
+        (self.site / "image.png").write_bytes(square_png())
+        image = self.render('''<!doctype html><style>body{margin:0}
+img{display:block;box-sizing:border-box;width:80px;height:120px;border:48px solid red}
+</style><img src="image.png">''')
+        self.assertEqual([image.rgb(x, 55) for x in (0, 47, 48, 95, 96)],
+                         [0xFF0000, 0xFF0000, 0xFF0000, 0xFF0000, 0xFFFFFF])
+
     def test_font_metrics_and_text_alignment(self):
         image = self.render('''<style>body { margin:0; }
 .sample { font: normal; font-family: sans-serif; font-size: 32px; line-height: 48px; margin:0; text-align:center; }
@@ -774,6 +823,30 @@ margin:4px auto 6px; padding:6px 12px 12px 16px; background:#3467aa}
 article {height:8px; min-height:20px; max-height:16px; margin:3px 0 0 2px; background:#227755}
 footer {height:12px; background:#775599}</style><main><article></article></main><footer></footer>'''
         self.assertTrue(self.render(source).pixels == self.render(expected).pixels)
+
+    def test_absolute_units_share_conversions_in_lengths_math_and_media(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+div{height:10px;width:1px;background:red}
+.direct{width:2.54cm;background:#227755}
+.math{width:calc(1in + 6pt - 1pc);background:#225577}
+.submm{width:calc(25.4mm + 101.6Q);background:#775599}
+.round{width:0.016in;background:#446633}
+@media (width >= 6in) { .wide{width:1pc;background:#368057} }
+.signed{width:+1e0in;background:#336688}
+.zero{max-width:-0e41px;width:1in}
+.invalid{width:18px;width:1.cm;background:#884499}
+</style><div class="direct"></div><div class="math"></div><div class="submm"></div>
+<div class="round"></div><div class="wide"></div><div class="signed"></div>
+<div class="zero"></div><div class="invalid"></div>''')
+        for width, y, color in ((96, 5, 0x227755), (88, 15, 0x225577), (192, 25, 0x775599),
+                                (2, 35, 0x446633), (16, 45, 0x368057), (96, 55, 0x336688), (18, 75, 0x884499)):
+            with self.subTest(width=width, y=y):
+                self.assertEqual([image.rgb(width - 1, y), image.rgb(width, y)], [color, 0xFFFFFF])
+        self.assertEqual(image.rgb(0, 65), 0xFFFFFF)
+        wide = self.render('''<!doctype html><style>body{margin:0}main{width:10px}
+div{width:12px;width:4096.5%;height:10px;background:#227755}
+</style><main><div></div></main>''')
+        self.assertEqual([wide.rgb(x, 5) for x in (408, 409)], [0x227755, 0xFFFFFF])
 
     def test_css_math_mixes_units_and_resolves_at_the_box(self):
         source = '''<style>:root{font-size:20px; --gutter:16px} body{margin:0}
