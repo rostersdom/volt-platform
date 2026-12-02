@@ -41,21 +41,36 @@ class CssWptManifest(unittest.TestCase):
         for markup in ('<script src="test.js"></script>', '<html class="reftest-wait">', '<div onload="run()">'):
             html.write_text(markup)
             self.assertEqual(resource_status(self.root, "/test.html")[0], "NOTRUN")
-        html.write_text('<link rel="match" href="another.html"><div>example</div>')
-        self.assertEqual(resource_status(self.root, "/test.html", reference=True)[0], "NOTRUN")
+        html.write_text("<div>Static HTML</div>")
         case = Case("reftest", "test.html", "/test.html", (("/missing.html", "=="),), {})
-        def inspect(url, reference, crashtest):
-            return resource_status(self.root, url, reference=reference, crashtest=crashtest)
+        def inspect(url, crashtest):
+            return resource_status(self.root, url, crashtest=crashtest)
 
         self.assertEqual(classify(case, inspect)[0], "ERROR")
         self.assertEqual(classify(Case("testharness", "test.html", "/test.html", (), {}), None)[0], "NOTRUN")
+
+    def test_reftest_and_reference_can_be_separate_tests(self):
+        (self.root / "test.html").write_text('<link rel="match" href="ref.xht"><div>first</div>')
+        (self.root / "ref.xht").write_text('<html xmlns="http://www.w3.org/1999/xhtml">'
+                                          '<link rel="mismatch" href="other.html"/><div>first</div></html>')
+        (self.root / "other.html").write_text("<div>second</div>")
+        first = Case("reftest", "test.html", "/test.html", (("/ref.xht", "=="),), {})
+        second = Case("reftest", "ref.xht", "/ref.xht", (("/other.html", "!="),), {})
+        frames = {url: (None, b"same", "") for url in ("/test.html", "/ref.xht", "/other.html")}
+        def inspect(url, crashtest):
+            return resource_status(self.root, url, crashtest=crashtest)
+
+        for case in (first, second):
+            self.assertEqual(classify(case, inspect), ("", ""))
+        self.assertEqual(compare(first, frames)[0], "MATCH")
+        self.assertEqual(compare(second, frames)[0], "FAIL")
 
     def test_static_crash_diagnostic_requires_render_and_does_not_skip_lifecycle(self):
         html = self.root / "crash.html"
         case = Case("crashtest", "crash.html", "/crash.html", (), {})
 
-        def inspect(url, reference, crashtest):
-            return resource_status(self.root, url, reference=reference, crashtest=crashtest)
+        def inspect(url, crashtest):
+            return resource_status(self.root, url, crashtest=crashtest)
 
         self.assertEqual(classify(case, inspect)[0], "ERROR")
         for markup in ('<html class="test-wait"><p>Waiting', '<script src="crash.js"></script>',
@@ -80,8 +95,6 @@ class CssWptManifest(unittest.TestCase):
             with self.subTest(markup=markup):
                 path.write_text(root + markup + '</h:html>')
                 self.assertEqual(resource_status(self.root, "/test.xht")[0], "NOTRUN")
-        path.write_text(root + '<h:link rel="match" href="another.xht"/></h:html>')
-        self.assertEqual(resource_status(self.root, "/test.xht", reference=True)[0], "NOTRUN")
         path.write_text(root + '<h:div></h:html>')
         self.assertEqual(resource_status(self.root, "/test.xht")[0], "ERROR")
         path.write_text('<!DOCTYPE h:html SYSTEM "urn:example:legacy-xhtml">' + root +

@@ -75,7 +75,6 @@ def read_cases(path):
 
 class StaticMarkup(HTMLParser):
     reason = ""
-    references = False
 
     def __init__(self, crashtest):
         super().__init__()
@@ -83,9 +82,6 @@ class StaticMarkup(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        rel = (attrs.get("rel") or "").lower().split()
-        if tag == "link" and any(value in rel for value in ("match", "mismatch")):
-            self.references = True
         if tag == "script" or any(name.startswith("on") for name in attrs):
             self.reason = "requires scripting or event execution"
         classes = (attrs.get("class") or "").split()
@@ -150,7 +146,7 @@ def inspect_xhtml(path, parser):
     return "", ""
 
 
-def resource_status(root, url, *, reference=False, crashtest=False):
+def resource_status(root, url, *, crashtest=False):
     parts = urlsplit(url)
     if parts.scheme or parts.netloc or not parts.path.startswith("/"):
         return "NOTRUN", "reference requires a different origin"
@@ -174,8 +170,6 @@ def resource_status(root, url, *, reference=False, crashtest=False):
         return "NOTRUN", "requires a document type other than HTML or XHTML"
     if parser.reason:
         return "NOTRUN", parser.reason
-    if reference and parser.references:
-        return "NOTRUN", "requires chained reference evaluation"
     return "", ""
 
 
@@ -183,15 +177,16 @@ def classify(case, inspect):
     if case.kind == "crashtest":
         if case.extras.get("testdriver"):
             return "NOTRUN", "requires testdriver"
-        return inspect(case.url, False, True)
+        return inspect(case.url, True)
     if case.kind != "reftest":
         return "NOTRUN", TYPE_LIMITS.get(case.kind, f"no executor for {case.kind}")
     if any(case.extras.get(field) for field in ("viewport_size", "dpi", "testdriver")):
         return "NOTRUN", "requires a custom viewport, DPI, or testdriver"
     if not case.references or any(relation not in ("==", "!=") for _, relation in case.references):
         return "ERROR", "invalid reference list"
-    for url, is_ref in [(case.url, False), *((url, True) for url, _ in case.references)]:
-        status, reason = inspect(url, is_ref, False)
+    # A reference's own manifest entry is a separate test, not part of this comparison.
+    for url in (case.url, *(url for url, _ in case.references)):
+        status, reason = inspect(url, False)
         if status:
             return status, reason
     return "", ""
@@ -278,11 +273,11 @@ class QuietHandler(SimpleHTTPRequestHandler):
 def run_cases(root, cases, binary, jobs):
     resources = {}
 
-    def inspect(url, reference, crashtest):
-        key = (url, reference, crashtest)
+    def inspect(url, crashtest):
+        key = (url, crashtest)
         if key not in resources:
             try:
-                resources[key] = resource_status(root, url, reference=reference, crashtest=crashtest)
+                resources[key] = resource_status(root, url, crashtest=crashtest)
             except (OSError, ValueError) as error:
                 resources[key] = ("ERROR", str(error))
         return resources[key]
