@@ -22,19 +22,21 @@ unsafe fn expect_layer_color(css: string, expected: string, label: string):
             if index < 0 or not css_value_equal(css, &declarations[index], expected): panic(label)
         Err(error): panic(label)
 
-unsafe fn add_layer_sheet(sheet: ptr<BrowserStyleSheet>, css: string, bounds: CssMediaRange) -> i64:
-    return browser_sheet_add(sheet, css as ptr<char>, __volt_strlen(css), true, bounds)
+unsafe fn add_layer_sheet(sheet: ptr<BrowserStyleSheet>, css: string, media: i64) -> i64:
+    return browser_sheet_add(sheet, css as ptr<char>, __volt_strlen(css), media)
 
 unsafe fn check_browser_layer_cascade():
     let sheet: BrowserStyleSheet
     defer browser_sheet_free(&sheet)
     if browser_sheet_reset(&sheet) != 0: panic("reset layer test stylesheet")
-    let all: CssMediaRange = css_all_media()
+    let all: i64 = CSS_MEDIA_TRUE
     if add_layer_sheet(&sheet, "#target{display:none;width:1px}", all) != 0: panic("default stylesheet")
     sheet.defaults = sheet.counts.rule_count
     let overflow: string = "@layer second; #target{width:90px} " + "@layer overflow;" * 1024
     if add_layer_sheet(&sheet, overflow, all) != -7: panic("layer metadata budget")
-    if add_layer_sheet(&sheet, "@layer second;", CssMediaRange(600, 100000, 0, 100000, 0)) != 0: panic("conditions on the source")
+    let source_media: string = "(width >= 600px), print"
+    let media: i64 = css_media_parse(source_media as ptr<char>, 0, __volt_strlen(source_media), &sheet.media, all)
+    if media <= 0 or add_layer_sheet(&sheet, "@layer second;", media) != 0: panic("conditions on the source")
     let first: string = "@supports (display:unknown){@layer second;} @media (max-width:300px){@layer second{}} @layer first,second; @layer first { p{width:11px; --tone:#aa0000!important; margin:1px!important; padding:2px!important; height:31px; display:block} }"
     if add_layer_sheet(&sheet, first, all) != 0: panic("first author stylesheet")
     let second: string = "@layer second {#target{width:22px; --tone:#22bb11 !/**/ IMPORTANT; margin:2px!important; padding:4px!important; height:41px!important}} #target{--tone:#333; margin:8px!important; padding:8px!important} p{color:var(--tone)!important}"

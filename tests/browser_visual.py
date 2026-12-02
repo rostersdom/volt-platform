@@ -654,6 +654,58 @@ article:nth-child(1 of), article:nth-child(1of .pick){background:red}
         self.assertEqual([image.rgb(25, y) for y in (8, 24, 40, 56, 72, 88, 104)],
                          [0x226655, 0x335588, 0x775599, 0xAA5511, 0x225577, 0x338844, 0x884499])
 
+    def test_media_queries_compose_alternatives_negation_and_nested_conditions(self):
+        (self.site / 'query.css').write_text('.linked{background:#225577}', encoding='utf-8')
+        (self.site / 'imported.css').write_text('.imported{background:#775599}', encoding='utf-8')
+        image = self.render('''<!doctype html><style>
+@import 'imported.css' screen and (width < 1px), (height >= 480px);
+body{margin:0} div{width:20px;height:20px;background:#d07040}
+@media (width < 1px), bogus and (width >= 10px), (orientation:landscape) {
+  @media ((height < 1px) or (height >= 480px)) and (not (height > 480px)) {
+    .alternative{background:#227755}
+  }
+}
+@media not screen and (width < 1px) { .legacy{background:#3467aa} }
+@media not (unknown-voltage:1) { .unknown{background:red} }
+@media (width > 1px) and (height > 1px) or (width > 0px) { .mixed{background:red} }
+@media only (width > 1px), not and, not layer { .invalid{background:red} }
+@media (width 5px) or (width > 1px) { .syntax{background:#368057} }
+@media (width:40em) and (height:12.7cm) and (max-width:40000in) { .units{background:#296755} }
+@media (width > 40rem) or (height < 5in) { .units{background:red} }
+@media (aspect-ratio:4/3) and (max-aspect-ratio:1.35) and (min-width:-1px) and (not (max-height:-1px)) and ((color) and (not (monochrome))) { .ratio{background:#554488} }
+@media (aspect-ratio > 4/3) or (aspect-ratio < 4/3) { .ratio{background:red} }
+</style><link rel="stylesheet" href="query.css" media="print, (width >= 640px)">
+<style>:root{font-size:30px}</style>
+<div class="alternative"></div><div class="legacy"></div><div class="unknown"></div>
+<div class="mixed"></div><div class="invalid"></div><div class="syntax"></div>
+<div class="imported"></div><div class="linked"></div><div class="units"></div><div class="ratio"></div>''')
+        self.assertEqual([image.rgb(5, y) for y in range(10, 191, 20)],
+                         [0x227755, 0x3467AA, 0xD07040, 0xD07040, 0xD07040, 0x368057, 0x775599, 0x225577, 0x296755, 0x554488])
+
+    def test_media_queries_recover_invalid_arms_and_preserve_ratio_values(self):
+        deep = '(' * 12 + '(width)' + ')' * 12
+        image = self.render('''<!doctype html><style>body{margin:0}div{width:20px;height:20px;background:#d07040}
+@media screen, DEEP { .either{background:#227755} }
+@media (orientation) and (aspect-ratio:4000000/3000000) and (max-aspect-ratio:-0/0) { .ratio{background:#225577} }
+@media not print and (width:640px]) { .ratio{background:red} }
+@media not (DEEP) { .sibling{background:red!important} }
+.sibling{background:#775599}
+</style><div class="either"></div><div class="ratio"></div><div class="sibling"></div>'''.replace('DEEP', deep))
+        self.assertEqual([image.rgb(5, y) for y in (10, 30, 50)], [0x227755, 0x225577, 0x775599])
+
+    def test_unused_media_conditions_do_not_exhaust_later_styles(self):
+        clause = ' and '.join(['(width)'] * 8)
+        # The final rule needs more than the one slot left by 273 eight-term conditions.
+        common = 'body{margin:0}div{width:20px;height:20px;background:red}@media (width) and (height){div{background:#227755}}'
+        inputs = {
+            'non-stylesheet links': f'<link rel="preload" media="{clause}">' * 280 + '<style>' + common + '</style>',
+            'failed imports': '<style>' + (f'@import "missing.css" {clause};' * 280) + common + '</style>',
+            'empty groups': '<style>' + ('@media (width) and (height) {}' * 1400) + common + '</style>',
+        }
+        for name, markup in inputs.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.render('<!doctype html>' + markup + '<div></div>').rgb(5, 5), 0x227755)
+
     def test_supports_conditions_use_the_renderer_and_nest_with_media(self):
         image = self.render('''<style>
 body {margin:0} article {height:16px; background:#252525}

@@ -16,7 +16,7 @@ struct CssRule:
     selector_count: i64
     declaration_start: i64
     declaration_count: i64
-    bounds: CssMediaRange
+    media: i64
     layer: i64  # One-based declaration event; 0 means unlayered.
     layer_order: i64
 
@@ -238,6 +238,9 @@ unsafe fn css_selector_split(p: ptr<char>, start: i64, end: i64, owner: i64, buf
     return buffers.used[0]
 
 unsafe fn css_find_delimiter(p: ptr<char>, at: ptr<i64>, end: i64, delimiter: char, alternate: char) -> i64:
+    return css_scan_delimiter(p, at, end, delimiter, alternate, false)
+
+unsafe fn css_scan_delimiter(p: ptr<char>, at: ptr<i64>, end: i64, delimiter: char, alternate: char, strict: bool) -> i64:
     let quote: char = '\0'
     let closes: [128]char
     let depth: i64 = 0
@@ -264,6 +267,7 @@ unsafe fn css_find_delimiter(p: ptr<char>, at: ptr<i64>, end: i64, delimiter: ch
                     depth += 1
                 elif depth > 0 and c == closes[depth - 1]:
                     depth -= 1
+                elif strict and (c == ')' or c == ']' or c == '}'): return -22
         at[0] += 1
     if quote != '\0' or depth != 0: return -22
     return end
@@ -1662,10 +1666,10 @@ unsafe fn css_parse(source: string, buffers: ptr<CssBuffers>) -> i64:
     defer buffer_free(&layers)
     let disabled: fnptr<(ptr<char>, i64, i64) -> i64>
     let p: ptr<char> = source as ptr<char>
-    let count: i64 = css_parse_range(p, 0, length, buffers, &counts, false, disabled, &layers, css_all_media(), 0 as ptr<Buffer<CssKeyframesRange>>, 0)
+    let count: i64 = css_parse_range(p, 0, length, buffers, &counts, false, disabled, &layers, 0, 0 as ptr<Buffer<CssKeyframesRange>>, 0, 0 as ptr<Buffer<CssMediaNode>>)
     if count >= 0:
         let ranks: [1025]i64
-        css_rank_layers(p, &layers, 0, 0, buffers.rules, count, &ranks[0])
+        css_rank_layers(p, &layers, 0 as ptr<i8>, buffers.rules, count, &ranks[0])
     return count
 
 struct CssParseCounts:
@@ -1683,7 +1687,7 @@ struct CssMediaRange:
 fn css_all_media() -> CssMediaRange:
     return CssMediaRange(0, 100000, 0, 100000, 0)
 
-fn css_media_matches(bounds: CssMediaRange, width: i64, height: i64) -> bool:
+fn css_media_range_matches(bounds: CssMediaRange, width: i64, height: i64) -> bool:
     if width < bounds.min_width or width > bounds.max_width or height < bounds.min_height or height > bounds.max_height: return false
     if bounds.orientation == 1: return width > height
     if bounds.orientation == 2: return width <= height
@@ -1691,8 +1695,12 @@ fn css_media_matches(bounds: CssMediaRange, width: i64, height: i64) -> bool:
 
 struct CssGroup:
     end: i64
-    bounds: CssMediaRange
+    media: i64
     layer: i64
+    media_offset: i64
+    rules: i64
+    layers: i64
+    keyframes: i64
 
 const CSS_KEYFRAMES_LIMIT: i64 = 64
 
@@ -1700,7 +1708,7 @@ struct CssKeyframesRange:
     name_start: i64
     opening: i64
     close: i64
-    bounds: CssMediaRange
+    media: i64
     layer: i64
 
 # Keep layer occurrences in source order so conditional ones can be filtered before ranking.
@@ -1708,16 +1716,16 @@ struct CssLayer:
     parent: i64
     start: i64
     length: i64
-    bounds: CssMediaRange
+    media: i64
 
-unsafe fn css_layer_record(layers: ptr<Buffer<CssLayer>>, parent: i64, start: i64, length: i64, bounds: CssMediaRange) -> i64:
+unsafe fn css_layer_record(layers: ptr<Buffer<CssLayer>>, parent: i64, start: i64, length: i64, media: i64) -> i64:
     let count: i64 = buffer_len(layers)
     if count >= CSS_LAYER_LIMIT: return -7
-    let status: i64 = buffer_push(layers, CssLayer(parent, start, length, bounds))
+    let status: i64 = buffer_push(layers, CssLayer(parent, start, length, media))
     if status < 0: return status
     return count + 1
 
-unsafe fn css_layer_prelude(p: ptr<char>, start: i64, end: i64, parent: i64, block: bool, bounds: CssMediaRange, layers: ptr<Buffer<CssLayer>>) -> i64:
+unsafe fn css_layer_prelude(p: ptr<char>, start: i64, end: i64, parent: i64, block: bool, media: i64, layers: ptr<Buffer<CssLayer>>) -> i64:
     start = css_trivia(p, start, end)
     if start < 0: return -22
     let depth: i64 = 0
@@ -1727,7 +1735,7 @@ unsafe fn css_layer_prelude(p: ptr<char>, start: i64, end: i64, parent: i64, blo
         ancestor = buffer_data(layers)[ancestor - 1].parent
     if start == end:
         if not block or depth == CSS_LAYER_DEPTH: return -22
-        return css_layer_record(layers, parent, start, 0, bounds)
+        return css_layer_record(layers, parent, start, 0, media)
     # Validate the full list before recording any prefixes. CSS escapes are not supported here.
     for pass in 0..2:
         let at: i64 = start
@@ -1741,7 +1749,7 @@ unsafe fn css_layer_prelude(p: ptr<char>, start: i64, end: i64, parent: i64, blo
             let source: string = p as string
             if css_range_equal(source, name, length, "initial") or css_range_equal(source, name, length, "inherit") or css_range_equal(source, name, length, "unset") or css_range_equal(source, name, length, "revert") or css_range_equal(source, name, length, "revert-layer"): return -22
             if pass == 1:
-                owner = css_layer_record(layers, owner, name, length, bounds)
+                owner = css_layer_record(layers, owner, name, length, media)
                 if owner < 0: return owner
             while css_skip_comment(p, &at, end) > 0: continue
             if at < end and p[at] == '.':
@@ -1775,14 +1783,14 @@ unsafe fn css_layer_postorder(order: ptr<CssLayerOrder>, id: i64, rank: i64) -> 
     order[id].rank = rank
     return rank + 1
 
-unsafe fn css_rank_layers(p: ptr<char>, layers: ptr<Buffer<CssLayer>>, width: i64, height: i64, rules: ptr<CssRule>, rule_count: i64, ranks: ptr<i64>):
+unsafe fn css_rank_layers(p: ptr<char>, layers: ptr<Buffer<CssLayer>>, states: ptr<i8>, rules: ptr<CssRule>, rule_count: i64, ranks: ptr<i64>):
     let count: i64 = buffer_len(layers)
     if count == 0: return
     let events: ptr<CssLayer> = buffer_data(layers)
     let order: [1025]CssLayerOrder  # CSS_LAYER_LIMIT plus the unlayered root.
     for i in 1..count + 1:
         let event: ptr<CssLayer> = &events[i - 1]
-        if not css_media_matches(event.bounds, width, height): continue
+        if not css_media_matches(states, event.media): continue
         let parent: i64 = order[event.parent].owner
         let sibling: ptr<i64> = &order[parent].first_child
         while sibling[0] > 0:
@@ -1800,6 +1808,44 @@ unsafe fn css_rank_layers(p: ptr<char>, layers: ptr<Buffer<CssLayer>>, width: i6
 const CSS_MEDIA_WIDTH: i64 = -1
 const CSS_MEDIA_HEIGHT: i64 = -2
 const CSS_MEDIA_BAD: i64 = -3
+const CSS_MEDIA_NEGATIVE: i64 = 200004
+const CSS_MEDIA_SCALE: i64 = 1000000000
+
+struct CssMediaNumber:
+    magnitude: i64
+    sign: i64
+    tail: bool
+
+unsafe fn css_media_number(p: ptr<char>, at: ptr<i64>, end: i64, decimal: bool, ratio: bool) -> CssMediaNumber:
+    let sign: i64 = 1
+    if at[0] < end:
+        if p[at[0]] == '-': sign = -1
+        if p[at[0]] == '-' or p[at[0]] == '+': at[0] += 1
+    let first: i64 = at[0]
+    let magnitude: i64 = 0
+    while at[0] < end and p[at[0]] >= '0' and p[at[0]] <= '9':
+        magnitude = magnitude * 10 + p[at[0]] as i64 - 48
+        if ratio:
+            # Keep the same scale for both ratio terms; never clamp them separately.
+            if magnitude > 1000000000: return CssMediaNumber(0, 0, false)
+        else: magnitude = min(1000000, magnitude)
+        at[0] += 1
+    let tail: bool = false
+    if decimal:
+        magnitude *= CSS_MEDIA_SCALE
+        if at[0] < end and p[at[0]] == '.':
+            at[0] += 1
+            let digits: i64 = at[0]
+            let place: i64 = CSS_MEDIA_SCALE / 10
+            while at[0] < end and p[at[0]] >= '0' and p[at[0]] <= '9':
+                let digit: i64 = p[at[0]] as i64 - 48
+                magnitude += digit * place
+                if place == 0 and digit != 0: tail = true
+                place /= 10
+                at[0] += 1
+            if digits == at[0]: return CssMediaNumber(0, 0, false)
+    if first == at[0]: return CssMediaNumber(0, 0, false)
+    return CssMediaNumber(magnitude, sign, tail)
 
 # Nonnegative terms pack the whole pixels and whether the fraction is nonzero.
 # That preserves strict and inclusive comparisons on the integer viewport grid.
@@ -1810,24 +1856,41 @@ unsafe fn css_media_term(p: ptr<char>, at: ptr<i64>, end: i64) -> i64:
         if css_range_equal(p as string, start, at[0] - start, "width"): return CSS_MEDIA_WIDTH
         if css_range_equal(p as string, start, at[0] - start, "height"): return CSS_MEDIA_HEIGHT
         return CSS_MEDIA_BAD
-    let value: i64 = 0
-    while at[0] < end and p[at[0]] >= '0' and p[at[0]] <= '9':
-        value = value * 10 + p[at[0]] as i64 - 48
-        if value > 100000: return CSS_MEDIA_BAD
-        at[0] += 1
-    let fractional: bool = false
-    if at[0] < end and p[at[0]] == '.':
-        at[0] += 1
-        let digits: i64 = at[0]
-        while at[0] < end and p[at[0]] >= '0' and p[at[0]] <= '9':
-            if p[at[0]] != '0': fractional = true
-            at[0] += 1
-        if at[0] == digits: return CSS_MEDIA_BAD
-    if at[0] == start: return CSS_MEDIA_BAD
-    if at[0] + 2 <= end and css_range_equal(p as string, at[0], 2, "px"): at[0] += 2
-    elif value != 0 or fractional: return CSS_MEDIA_BAD
-    if fractional: return value * 2 + 1
-    return value * 2
+    let number: CssMediaNumber = css_media_number(p, at, end, true, false)
+    if number.sign == 0: return CSS_MEDIA_BAD
+    let unit: i64 = at[0]
+    while at[0] < end and css_ident_byte(p[at[0]]): at[0] += 1
+    let name: string = p as string
+    let length: i64 = at[0] - unit
+    if length == 0:
+        if number.magnitude != 0 or number.tail: return CSS_MEDIA_BAD
+        return 0
+    let numerator: i64 = 1
+    let denominator: i64 = 1
+    if css_range_equal(name, unit, length, "in"): numerator = 96
+    elif css_range_equal(name, unit, length, "cm"):
+        numerator = 4800
+        denominator = 127
+    elif css_range_equal(name, unit, length, "mm"):
+        numerator = 480
+        denominator = 127
+    elif css_range_equal(name, unit, length, "q"):
+        numerator = 120
+        denominator = 127
+    elif css_range_equal(name, unit, length, "pt"):
+        numerator = 4
+        denominator = 3
+    elif css_range_equal(name, unit, length, "pc") or css_range_equal(name, unit, length, "em") or css_range_equal(name, unit, length, "rem"):
+        # Relative media lengths use the initial 16px font, not the document root style.
+        numerator = 16
+    elif not css_range_equal(name, unit, length, "px"): return CSS_MEDIA_BAD
+    let pixels: i64 = number.magnitude * numerator
+    let divisor: i64 = CSS_MEDIA_SCALE * denominator
+    let whole: i64 = min(100001, pixels / divisor)
+    let packed: i64 = whole * 2
+    if number.tail or pixels % divisor != 0: packed += 1
+    if number.sign < 0 and packed > 0: return CSS_MEDIA_NEGATIVE
+    return packed
 
 # Operator sign indicates its direction; magnitude two means a strict inequality.
 unsafe fn css_media_operator(p: ptr<char>, at: ptr<i64>, end: i64) -> i64:
@@ -1848,6 +1911,11 @@ unsafe fn css_media_compare(bounds: ptr<CssMediaRange>, left: i64, op: i64, righ
         if right >= 0: return false
         return css_media_compare(bounds, right, 0 - op, left)
     if right < 0 or left == CSS_MEDIA_BAD: return false
+    if right >= CSS_MEDIA_NEGATIVE:
+        # Width and height are never negative.
+        if op <= 0:
+            bounds.max_width = -1
+        return true
     let value: i64 = right / 2
     let fraction: bool = right % 2 != 0
     let lower: i64 = value
@@ -1918,49 +1986,268 @@ unsafe fn css_media_feature(p: ptr<char>, start: i64, end: i64, bounds: ptr<CssM
     let last: i64 = css_media_term(p, &at, end)
     return last >= 0 and css_trivia(p, at, end) == end and css_media_compare(bounds, right, second, last)
 
-# shortcut: support conjunctions of viewport features, not disjunctions or negation.
-unsafe fn css_media_range(p: ptr<char>, start: i64, end: i64, bounds: ptr<CssMediaRange>) -> bool:
-    let i: i64 = css_trivia(p, start, end)
-    if i == end: return true
-    let first: bool = true
-    while i >= 0 and i < end:
-        if not first:
-            let keyword: i64 = i
-            while i < end and css_ident_byte(p[i]): i += 1
-            if not css_range_equal(p as string, keyword, i - keyword, "and"): return false
-            let next: i64 = css_trivia(p, i, end)
-            if next <= i or next >= end or p[next] != '(': return false
-            i = next
-        if p[i] != '(':
-            let kind: i64 = i
-            while i < end and css_ident_byte(p[i]): i += 1
-            if css_range_equal(p as string, kind, i - kind, "not"):
-                # Negation of a bare type does not need a complement of the viewport range.
-                kind = css_trivia(p, i, end)
-                if kind <= i or not css_ident_start(p, kind, end): return false
-                i = kind
-                while i < end and css_ident_byte(p[i]): i += 1
-                let name: i64 = i - kind
-                let source: string = p as string
-                if css_range_equal(source, kind, name, "and") or css_range_equal(source, kind, name, "or") or css_range_equal(source, kind, name, "only") or css_range_equal(source, kind, name, "not"): return false
-                return css_trivia(p, i, end) == end and not css_range_equal(source, kind, name, "screen") and not css_range_equal(source, kind, name, "all")
-            if css_range_equal(p as string, kind, i - kind, "only"):
-                kind = css_trivia(p, i, end)
-                if kind <= i or kind == end: return false
-                i = kind
-                while i < end and css_ident_byte(p[i]): i += 1
-            if not css_range_equal(p as string, kind, i - kind, "screen") and not css_range_equal(p as string, kind, i - kind, "all"): return false
-        else:
-            let first_token: i64 = i + 1
-            i = first_token
-            if css_find_delimiter(p, &i, end, ')', ')') < 0 or i == end: return false
-            if not css_media_feature(p, first_token, i, bounds): return false
-            i += 1
-        i = css_trivia(p, i, end)
-        first = false
-    return i == end and not first
+const CSS_MEDIA_TRUE: i64 = 0
+const CSS_MEDIA_FALSE: i64 = -1
+const CSS_MEDIA_UNKNOWN: i64 = -2
+const CSS_MEDIA_INVALID: i64 = -3
+const CSS_MEDIA_TOO_DEEP: i64 = -4
+const CSS_MEDIA_LIMIT: i64 = 4096
 
-unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<CssBuffers>, counts: ptr<CssParseCounts>, conditions: bool, supports: fnptr<(ptr<char>, i64, i64) -> i64>, layers: ptr<Buffer<CssLayer>>, bounds: CssMediaRange, keyframes: ptr<Buffer<CssKeyframesRange>>, layer: i64) -> i64:
+const CSS_MEDIA_RANGE: i64 = 0
+const CSS_MEDIA_AND: i64 = 1
+const CSS_MEDIA_OR: i64 = 2
+const CSS_MEDIA_NOT: i64 = 3
+const CSS_MEDIA_RATIO: i64 = 4
+
+struct CssMediaNode:
+    kind: i64
+    left: i64
+    right: i64
+    bounds: CssMediaRange
+    operator: i64
+
+unsafe fn css_media_push(nodes: ptr<Buffer<CssMediaNode>>, node: CssMediaNode) -> i64:
+    let count: i64 = buffer_len(nodes)
+    if count == CSS_MEDIA_LIMIT: return -7
+    let status: i64 = buffer_push(nodes, node)
+    if status < 0: return status
+    return count + 1
+
+unsafe fn css_media_join(nodes: ptr<Buffer<CssMediaNode>>, kind: i64, left: i64, right: i64) -> i64:
+    if left <= CSS_MEDIA_INVALID: return left
+    if right <= CSS_MEDIA_INVALID: return right
+    if kind == CSS_MEDIA_AND:
+        if left == CSS_MEDIA_FALSE or right == CSS_MEDIA_TRUE: return left
+        if right == CSS_MEDIA_FALSE or left == CSS_MEDIA_TRUE: return right
+    elif kind == CSS_MEDIA_OR:
+        if left == CSS_MEDIA_TRUE or right == CSS_MEDIA_FALSE: return left
+        if right == CSS_MEDIA_TRUE or left == CSS_MEDIA_FALSE: return right
+    elif left <= 0:
+        if left == CSS_MEDIA_UNKNOWN: return left
+        if left == CSS_MEDIA_TRUE: return CSS_MEDIA_FALSE
+        return CSS_MEDIA_TRUE
+    if kind != CSS_MEDIA_NOT and left == right: return left
+    return css_media_push(nodes, CssMediaNode(kind, left, right, css_all_media(), 0))
+
+unsafe fn css_media_state(states: ptr<i8>, id: i64) -> i64:
+    if id == CSS_MEDIA_TRUE: return 1
+    if id == CSS_MEDIA_UNKNOWN: return -1
+    if id < 0: return 0
+    return states[id - 1] as i64
+
+unsafe fn css_media_matches(states: ptr<i8>, id: i64) -> bool:
+    return css_media_state(states, id) == 1
+
+unsafe fn css_media_evaluate(nodes: ptr<Buffer<CssMediaNode>>, states: ptr<i8>, width: i64, height: i64):
+    let tree: ptr<CssMediaNode> = buffer_data(nodes)
+    for i in 0..buffer_len(nodes):
+        let node: ptr<CssMediaNode> = &tree[i]
+        let result: i64 = 0
+        if node.kind == CSS_MEDIA_RANGE:
+            if css_media_range_matches(node.bounds, width, height): result = 1
+        elif node.kind == CSS_MEDIA_RATIO:
+            if node.right <= 9223372036854775807 / max(1, width) and node.left <= 9223372036854775807 / max(1, height):
+                if css_media_compare_values(width * node.right, node.operator, height * node.left): result = 1
+            else:
+                let left: f64 = (width as f64) * (node.right as f64)
+                let right: f64 = (height as f64) * (node.left as f64)
+                let order: i64 = 0
+                if left < right: order = -1
+                elif left > right: order = 1
+                if css_media_compare_values(order, node.operator, 0): result = 1
+        else:
+            let left: i64 = css_media_state(states, node.left)
+            let right: i64 = css_media_state(states, node.right)
+            if node.kind == CSS_MEDIA_NOT:
+                result = left
+                if left >= 0: result = 1 - left
+            elif node.kind == CSS_MEDIA_AND:
+                if left != 0 and right != 0:
+                    if left > 0 and right > 0: result = 1
+                    else: result = -1
+            elif left > 0 or right > 0: result = 1
+            elif left < 0 or right < 0: result = -1
+        states[i] = result as i8
+
+unsafe fn css_media_word(p: ptr<char>, at: i64, end: i64) -> i64:
+    while at < end and css_ident_byte(p[at]): at += 1
+    return at
+
+fn css_media_compare_values(left: i64, op: i64, right: i64) -> bool:
+    if op == -2: return left < right
+    if op == -1: return left <= right
+    if op == 1: return left >= right
+    if op == 2: return left > right
+    return left == right
+
+unsafe fn css_media_named_feature(p: ptr<char>, first: i64, end: i64, nodes: ptr<Buffer<CssMediaNode>>) -> i64:
+    let name: i64 = css_trivia(p, first, end)
+    if name < 0: return CSS_MEDIA_INVALID
+    let stop: i64 = css_media_word(p, name, end)
+    let at: i64 = css_trivia(p, stop, end)
+    if at < 0: return CSS_MEDIA_INVALID
+    let op: i64 = 0
+    let source: string = p as string
+    let size: i64 = stop - name
+    if at == end and css_range_equal(source, name, size, "orientation"): return CSS_MEDIA_TRUE
+    if size > 4 and css_range_equal(source, name, 4, "min-"): op = 1
+    if size > 4 and css_range_equal(source, name, 4, "max-"): op = -1
+    if op != 0: name += 4
+    let depth: i64 = -1
+    if css_range_equal(source, name, stop - name, "color"): depth = 8
+    elif css_range_equal(source, name, stop - name, "monochrome") or css_range_equal(source, name, stop - name, "color-index"): depth = 0
+    if depth >= 0:
+        if at == end and op == 0:
+            if depth > 0: return CSS_MEDIA_TRUE
+            return CSS_MEDIA_FALSE
+        if at == end: return CSS_MEDIA_INVALID
+        if p[at] == ':': at += 1
+        elif op == 0:
+            op = css_media_operator(p, &at, end)
+            if op == 3: return CSS_MEDIA_INVALID
+        else: return CSS_MEDIA_INVALID
+        at = css_trivia(p, at, end)
+        if at < 0: return CSS_MEDIA_INVALID
+        let value: CssMediaNumber = css_media_number(p, &at, end, false, false)
+        if value.sign == 0 or css_trivia(p, at, end) != end: return CSS_MEDIA_INVALID
+        if css_media_compare_values(depth, op, value.sign * value.magnitude): return CSS_MEDIA_TRUE
+        return CSS_MEDIA_FALSE
+    if not css_range_equal(source, name, stop - name, "aspect-ratio"): return CSS_MEDIA_INVALID
+    if at == end:
+        if op == 0: return CSS_MEDIA_TRUE
+        return CSS_MEDIA_INVALID
+    if p[at] == ':': at += 1
+    elif op == 0:
+        op = css_media_operator(p, &at, end)
+        if op == 3: return CSS_MEDIA_INVALID
+    else: return CSS_MEDIA_INVALID
+    at = css_trivia(p, at, end)
+    if at < 0: return CSS_MEDIA_INVALID
+    let numerator: CssMediaNumber = css_media_number(p, &at, end, true, true)
+    if numerator.sign == 0 or (numerator.sign < 0 and (numerator.magnitude != 0 or numerator.tail)): return CSS_MEDIA_INVALID
+    at = css_trivia(p, at, end)
+    if at < 0: return CSS_MEDIA_INVALID
+    let denominator: i64 = CSS_MEDIA_SCALE
+    if at < end and p[at] == '/':
+        at = css_trivia(p, at + 1, end)
+        if at < 0: return CSS_MEDIA_INVALID
+        let divisor: CssMediaNumber = css_media_number(p, &at, end, true, true)
+        if divisor.sign == 0 or (divisor.sign < 0 and (divisor.magnitude != 0 or divisor.tail)): return CSS_MEDIA_INVALID
+        denominator = divisor.magnitude
+    if css_trivia(p, at, end) != end: return CSS_MEDIA_INVALID
+    if denominator == 0:
+        if op < 0: return CSS_MEDIA_TRUE
+        return CSS_MEDIA_FALSE
+    return css_media_push(nodes, CssMediaNode(CSS_MEDIA_RATIO, numerator.magnitude, denominator, css_all_media(), op))
+
+unsafe fn css_media_atom(p: ptr<char>, at: ptr<i64>, end: i64, nodes: ptr<Buffer<CssMediaNode>>, depth: i64) -> i64:
+    if at[0] >= end: return CSS_MEDIA_INVALID
+    let start: i64 = at[0]
+    let word: i64 = css_media_word(p, start, end)
+    if word == end or p[word] != '(' or (word > start and not css_ident_start(p, start, end)): return CSS_MEDIA_INVALID
+    let first: i64 = word + 1
+    let close: i64 = first
+    if css_scan_delimiter(p, &close, end, ')', ')', true) < 0 or close == end: return CSS_MEDIA_INVALID
+    at[0] = css_trivia(p, close + 1, end)
+    if at[0] < 0: return CSS_MEDIA_INVALID
+    if word > start: return CSS_MEDIA_UNKNOWN  # <general-enclosed> function.
+    let bounds: CssMediaRange = css_all_media()
+    if css_media_feature(p, first, close, &bounds):
+        if bounds.min_width > bounds.max_width or bounds.min_height > bounds.max_height: return CSS_MEDIA_FALSE
+        return css_media_push(nodes, CssMediaNode(CSS_MEDIA_RANGE, 0, 0, bounds, 0))
+    let named: i64 = css_media_named_feature(p, first, close, nodes)
+    if named != CSS_MEDIA_INVALID: return named
+    let inner: i64 = css_trivia(p, first, close)
+    if inner < 0: return CSS_MEDIA_INVALID
+    let before: i64 = nodes.storage.len
+    let nested: i64 = css_media_condition(p, inner, close, nodes, depth + 1, true)
+    if nested == CSS_MEDIA_INVALID:
+        nodes.storage.len = before
+        return CSS_MEDIA_UNKNOWN  # Other balanced syntax is general-enclosed, not false under negation.
+    return nested
+
+unsafe fn css_media_condition(p: ptr<char>, at: i64, end: i64, nodes: ptr<Buffer<CssMediaNode>>, depth: i64, allow_or: bool) -> i64:
+    if depth >= 12: return CSS_MEDIA_TOO_DEEP
+    if at < 0 or at >= end: return CSS_MEDIA_INVALID
+    let source: string = p as string
+    let word: i64 = css_media_word(p, at, end)
+    let negated: bool = css_range_equal(source, at, word - at, "not") and word < end and p[word] != '('
+    if negated:
+        at = css_trivia(p, word, end)
+        if at <= word: return CSS_MEDIA_INVALID
+    let value: i64 = css_media_atom(p, &at, end, nodes, depth)
+    if value <= CSS_MEDIA_INVALID: return value
+    if negated:
+        if at != end: return CSS_MEDIA_INVALID
+        return css_media_join(nodes, CSS_MEDIA_NOT, value, 0)
+    let join: i64 = 0
+    while at < end:
+        word = css_media_word(p, at, end)
+        let op: i64 = 0
+        if css_range_equal(source, at, word - at, "and"): op = CSS_MEDIA_AND
+        elif allow_or and css_range_equal(source, at, word - at, "or"): op = CSS_MEDIA_OR
+        if op == 0 or (join != 0 and join != op): return CSS_MEDIA_INVALID
+        join = op
+        at = css_trivia(p, word, end)
+        if at <= word: return CSS_MEDIA_INVALID
+        let right: i64 = css_media_atom(p, &at, end, nodes, depth)
+        value = css_media_join(nodes, join, value, right)
+        if value <= CSS_MEDIA_INVALID: return value
+    return value
+
+unsafe fn css_media_query(p: ptr<char>, at: i64, end: i64, nodes: ptr<Buffer<CssMediaNode>>) -> i64:
+    if at >= end: return CSS_MEDIA_INVALID
+    if not css_ident_start(p, at, end): return css_media_condition(p, at, end, nodes, 0, true)
+    let source: string = p as string
+    let word: i64 = css_media_word(p, at, end)
+    if word < end and p[word] == '(': return css_media_condition(p, at, end, nodes, 0, true)
+    let negated: bool = css_range_equal(source, at, word - at, "not")
+    let only: bool = css_range_equal(source, at, word - at, "only")
+    if negated or only:
+        let next: i64 = css_trivia(p, word, end)
+        if next <= word or next >= end: return CSS_MEDIA_INVALID
+        let next_word: i64 = css_media_word(p, next, end)
+        if negated and next_word < end and p[next_word] == '(':
+            return css_media_condition(p, at, end, nodes, 0, true)
+        at = next
+        word = next_word
+    let length: i64 = word - at
+    if not css_ident_start(p, at, end) or css_range_equal(source, at, length, "and") or css_range_equal(source, at, length, "or") or css_range_equal(source, at, length, "not") or css_range_equal(source, at, length, "only") or css_range_equal(source, at, length, "layer"): return CSS_MEDIA_INVALID
+    let value: i64 = CSS_MEDIA_FALSE
+    if css_range_equal(source, at, length, "screen") or css_range_equal(source, at, length, "all"): value = CSS_MEDIA_TRUE
+    at = css_trivia(p, word, end)
+    if at < 0: return CSS_MEDIA_INVALID
+    if at < end:
+        word = css_media_word(p, at, end)
+        if not css_range_equal(source, at, word - at, "and"): return CSS_MEDIA_INVALID
+        at = css_trivia(p, word, end)
+        if at <= word: return CSS_MEDIA_INVALID
+        value = css_media_join(nodes, CSS_MEDIA_AND, value, css_media_condition(p, at, end, nodes, 0, false))
+    if negated: return css_media_join(nodes, CSS_MEDIA_NOT, value, 0)
+    return value
+
+unsafe fn css_media_parse(p: ptr<char>, start: i64, end: i64, nodes: ptr<Buffer<CssMediaNode>>, parent: i64) -> i64:
+    let first: i64 = css_trivia(p, start, end)
+    if first == end: return parent
+    if first < 0: return CSS_MEDIA_FALSE
+    let saved: i64 = nodes.storage.len
+    let result: i64 = CSS_MEDIA_FALSE
+    while start <= end:
+        let boundary: i64 = start
+        if css_find_delimiter(p, &boundary, end, ',', ',') < 0: break
+        let before: i64 = nodes.storage.len
+        let at: i64 = css_trivia(p, start, boundary)
+        let part: i64 = CSS_MEDIA_INVALID
+        if at >= 0: part = css_media_query(p, at, boundary, nodes)
+        if part == CSS_MEDIA_INVALID or part == CSS_MEDIA_TOO_DEEP: nodes.storage.len = before
+        else: result = css_media_join(nodes, CSS_MEDIA_OR, result, part)
+        if result <= CSS_MEDIA_INVALID: break
+        start = boundary + 1
+    result = css_media_join(nodes, CSS_MEDIA_AND, parent, result)
+    if result <= 0 or result <= saved / sizeof(CssMediaNode): nodes.storage.len = saved
+    return result
+
+unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<CssBuffers>, counts: ptr<CssParseCounts>, conditions: bool, supports: fnptr<(ptr<char>, i64, i64) -> i64>, layers: ptr<Buffer<CssLayer>>, media: i64, keyframes: ptr<Buffer<CssKeyframesRange>>, layer: i64, queries: ptr<Buffer<CssMediaNode>>) -> i64:
     let position: i64 = start
     let rule_count: i64 = counts.rule_count
     let selector_count: i64 = counts.selector_count
@@ -1974,8 +2261,11 @@ unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<Cs
             if depth == 0: break
             position = end + 1
             depth -= 1
+            let group: ptr<CssGroup> = &groups[depth]
+            if group.media_offset >= 0 and rule_count == group.rules and buffer_len(layers) == group.layers and buffer_len(keyframes) == group.keyframes:
+                queries.storage.len = group.media_offset
             end = groups[depth].end
-            bounds = groups[depth].bounds
+            media = groups[depth].media
             layer = groups[depth].layer
             continue
         let comment: i64 = css_skip_comment(p, &position, end)
@@ -2004,30 +2294,36 @@ unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<Cs
                     continue
                 if keyframes != (0 as ptr<Buffer<CssKeyframesRange>>) and css_range_equal(p as string, prefix, name - prefix, "keyframes"):
                     if buffer_len(keyframes) < CSS_KEYFRAMES_LIMIT:
-                        let recorded: i64 = buffer_push(keyframes, CssKeyframesRange(name, boundary, close, bounds, layer))
+                        let recorded: i64 = buffer_push(keyframes, CssKeyframesRange(name, boundary, close, media, layer))
                         if recorded < 0: return recorded
                     position = close + 1
                     continue
             if depth < 8 or not block:
-                let query: CssMediaRange = bounds
+                let query: i64 = media
                 let enabled: bool = false
                 let nested_layer: i64 = layer
+                let media_offset: i64 = -1
                 if css_range_equal(p as string, prefix, name - prefix, "layer"):
-                    let id: i64 = css_layer_prelude(p, name, boundary, layer, block, bounds, layers)
+                    let id: i64 = css_layer_prelude(p, name, boundary, layer, block, media, layers)
                     if id < 0 and id != -22: return id
                     if id > 0 and block:
                         enabled = true
                         nested_layer = id
                 elif conditions and block:
                     if css_range_equal(p as string, prefix, name - prefix, "media"):
-                        enabled = css_media_range(p, name, boundary, &query)
+                        media_offset = queries.storage.len
+                        query = css_media_parse(p, name, boundary, queries, media)
+                        if query <= CSS_MEDIA_INVALID: return query
+                        enabled = query >= 0
                     elif css_range_equal(p as string, prefix, name - prefix, "supports"):
                         enabled = supports(p, name, boundary) > 0
-                if enabled and query.min_width <= query.max_width and query.min_height <= query.max_height and query.orientation != 3:
-                    groups[depth] = CssGroup(end, bounds, layer)
+                if enabled:
+                    let frames: i64 = 0
+                    if media_offset >= 0: frames = buffer_len(keyframes)
+                    groups[depth] = CssGroup(end, media, layer, media_offset, rule_count, buffer_len(layers), frames)
                     depth += 1
                     end = close
-                    bounds = query
+                    media = query
                     layer = nested_layer
                     position = boundary + 1
                     continue
@@ -2091,7 +2387,7 @@ unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<Cs
             declaration_count = declarations_before
             position = end
             continue
-        buffers.rules[rule_index] = CssRule(selectors_before, selector_count - selectors_before, declarations_before, declaration_count - declarations_before, bounds, layer, 0)
+        buffers.rules[rule_index] = CssRule(selectors_before, selector_count - selectors_before, declarations_before, declaration_count - declarations_before, media, layer, 0)
         rule_count += 1
         counts.rule_count = rule_count
         counts.selector_count = selector_count

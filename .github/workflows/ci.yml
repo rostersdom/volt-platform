@@ -143,6 +143,9 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_has_matches_relative_selectors_without_leaving_its_anchor
           --require-test browser_visual.BrowserVisual.test_nth_child_filters_siblings_and_uses_the_list_specificity
           --require-test browser_visual.BrowserVisual.test_media_ranges_use_both_viewport_axes
+          --require-test browser_visual.BrowserVisual.test_media_queries_compose_alternatives_negation_and_nested_conditions
+          --require-test browser_visual.BrowserVisual.test_media_queries_recover_invalid_arms_and_preserve_ratio_values
+          --require-test browser_visual.BrowserVisual.test_unused_media_conditions_do_not_exhaust_later_styles
           --require-test browser_visual.BrowserVisual.test_selector_lists_reject_invalid_arms_and_ignore_comment_tokens
           --require-test browser_visual.BrowserVisual.test_lang_inherits_and_matches_ranges_without_crossing_singletons
           --require-test browser_visual.BrowserVisual.test_rollback_resolves_prior_origins_layers_and_individual_longhands

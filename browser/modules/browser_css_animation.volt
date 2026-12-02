@@ -46,7 +46,7 @@ struct WebAnimationStop:
 struct WebKeyframes:
     name_start: i64
     name_length: i64
-    bounds: CssMediaRange
+    media: i64
     layer: i64
     properties: i64
     count: i64
@@ -56,8 +56,7 @@ struct WebAnimationNames:
     source: ptr<char>
     keyframes: ptr<WebKeyframes>
     count: i64
-    width: i64
-    height: i64
+    media: ptr<i8>
     ranks: ptr<i64>
 
 unsafe fn web_animation_ident(p: ptr<char>, start: i64, end: i64) -> bool:
@@ -240,7 +239,7 @@ unsafe fn web_animation_name(names: ptr<WebAnimationNames>, source: string, toke
         let frame: ptr<WebKeyframes> = &names.keyframes[i - 1]
         let rank: i64 = CSS_LAYER_LIMIT + 1
         if frame.layer > 0: rank = names.ranks[frame.layer]
-        if rank > 0 and rank > best and css_media_matches(frame.bounds, names.width, names.height) and frame.name_length == length and css_bytes_equal(name, names.source + frame.name_start, length, false):
+        if rank > 0 and rank > best and css_media_matches(names.media, frame.media) and frame.name_length == length and css_bytes_equal(name, names.source + frame.name_start, length, false):
             if frame.layer == 0: return i
             winner = i
             best = rank
@@ -283,7 +282,7 @@ unsafe fn web_keyframes_read(p: ptr<char>, range: ptr<CssKeyframesRange>, output
     let frame: WebKeyframes
     frame.name_start = start
     frame.name_length = end - start
-    frame.bounds = range.bounds
+    frame.media = range.media
     frame.layer = range.layer
     let at: i64 = range.opening + 1
     while at < range.close:

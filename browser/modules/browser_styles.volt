@@ -61,6 +61,7 @@ struct BrowserStyleSheet:
     selectors: Buffer<CssSelector>
     declarations: Buffer<CssDeclaration>
     layers: Buffer<CssLayer>
+    media: Buffer<CssMediaNode>
     counts: CssParseCounts
     defaults: i64
     block_inline: bool
@@ -265,6 +266,7 @@ unsafe fn browser_sheet_free(sheet: ptr<BrowserStyleSheet>):
     buffer_free(&sheet.selectors)
     buffer_free(&sheet.declarations)
     buffer_free(&sheet.layers)
+    buffer_free(&sheet.media)
     buffer_free(&sheet.keyframes)
 
 unsafe fn browser_sheet_reset(sheet: ptr<BrowserStyleSheet>) -> i64:
@@ -274,6 +276,7 @@ unsafe fn browser_sheet_reset(sheet: ptr<BrowserStyleSheet>) -> i64:
     sheet.source.data[0] = 0
     sheet.counts = CssParseCounts(0, 0, 0)
     sheet.layers.storage.len = 0
+    sheet.media.storage.len = 0
     sheet.keyframes.storage.len = 0
     sheet.defaults = 0
     sheet.block_inline = false
@@ -291,10 +294,10 @@ unsafe fn web_has_viewport_units(p: ptr<char>, length: i64) -> bool:
     return false
 
 # Each source has its own parser boundary so a broken sheet cannot swallow the next.
-unsafe fn browser_sheet_add(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char>, length: i64, media: bool, bounds: CssMediaRange) -> i64:
-    return browser_sheet_add_layer(sheet, bytes, length, media, bounds, 0)
+unsafe fn browser_sheet_add(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char>, length: i64, media: i64) -> i64:
+    return browser_sheet_add_layer(sheet, bytes, length, media, 0)
 
-unsafe fn browser_sheet_add_layer(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char>, length: i64, media: bool, bounds: CssMediaRange, layer: i64) -> i64:
+unsafe fn browser_sheet_add_layer(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char>, length: i64, media: i64, layer: i64) -> i64:
     let start: i64 = sheet.source.len
     if length < 0 or length > CSS_STYLESHEET_LIMIT - start: return -7
     let target: ptr<char> = sheet.source.data as ptr<char>
@@ -308,13 +311,14 @@ unsafe fn browser_sheet_add_layer(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char
     target[start + length] = '\0'
     let counts: CssParseCounts = sheet.counts
     let layer_bytes: i64 = sheet.layers.storage.len
+    let media_bytes: i64 = sheet.media.storage.len
     let keyframe_bytes: i64 = sheet.keyframes.storage.len
     let keyframes: Buffer<CssKeyframesRange>
     defer buffer_free(&keyframes)
     let tables: CssBuffers = CssBuffers(buffer_data(&sheet.rules), 1024, buffer_data(&sheet.selectors), 4096, buffer_data(&sheet.declarations), 8192)
     let first: i64 = start
     if length >= 3 and (bytes[0] as i64) == 239 and (bytes[1] as i64) == 187 and (bytes[2] as i64) == 191: first += 3
-    let parsed: i64 = css_parse_range(target, first, start + length, &tables, &sheet.counts, media, callback(web_supports_condition), &sheet.layers, bounds, &keyframes, layer)
+    let parsed: i64 = css_parse_range(target, first, start + length, &tables, &sheet.counts, true, callback(web_supports_condition), &sheet.layers, media, &keyframes, layer, &sheet.media)
     if parsed >= 0:
         let ranges: ptr<CssKeyframesRange> = buffer_data(&keyframes)
         for k in 0..buffer_len(&keyframes):
@@ -325,6 +329,7 @@ unsafe fn browser_sheet_add_layer(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char
         target[start] = '\0'
         sheet.counts = counts
         sheet.layers.storage.len = layer_bytes
+        sheet.media.storage.len = media_bytes
         sheet.keyframes.storage.len = keyframe_bytes
         return parsed
     sheet.source.len += length
@@ -1798,8 +1803,10 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
     let declarations: ptr<CssDeclaration> = buffer_data(&sheet.declarations)
     let source: string = sheet.source.data as ptr<char> as string
     let ranks: [1025]i64
-    css_rank_layers(source as ptr<char>, &sheet.layers, layout.viewport_width, height, rules, sheet.counts.rule_count, &ranks[0])
-    let animation_names: WebAnimationNames = WebAnimationNames(source as ptr<char>, buffer_data(&sheet.keyframes), buffer_len(&sheet.keyframes), layout.viewport_width, height, &ranks[0])
+    let media: [4096]i8  # CSS_MEDIA_LIMIT
+    css_media_evaluate(&sheet.media, &media[0], layout.viewport_width, height)
+    css_rank_layers(source as ptr<char>, &sheet.layers, &media[0], rules, sheet.counts.rule_count, &ranks[0])
+    let animation_names: WebAnimationNames = WebAnimationNames(source as ptr<char>, buffer_data(&sheet.keyframes), buffer_len(&sheet.keyframes), &media[0], &ranks[0])
     let html_size: i64 = __volt_strlen(layout.html_source)
     let values: Buffer<WebValue>
     let matches: Buffer<WebSelector>
@@ -1898,7 +1905,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
                 let rule: ptr<CssRule> = &rules[r]
                 let index: i64 = r
                 r += 1
-                if invalid_rule[index] or not css_media_matches(rule.bounds, layout.viewport_width, height): continue
+                if invalid_rule[index] or not css_media_matches(&media[0], rule.media): continue
                 let specificity: [3]i64
                 for k in 0..3: specificity[k] = -1
                 let s: i64 = rule.selector_start
@@ -1951,25 +1958,24 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
         i += 1
     return 0
 
-fn web_media_crossed(bounds: CssMediaRange, old_width: i64, old_height: i64, width: i64, height: i64) -> bool:
-    let after: bool = css_media_matches(bounds, width, height)
-    if css_media_matches(bounds, old_width, old_height): return not after
-    return after
-
 unsafe fn browser_media_changed(sheet: ptr<BrowserStyleSheet>, old_width: i64, old_height: i64, width: i64, height: i64) -> bool:
-    if width == old_width and height == old_height: return false
+    if buffer_len(&sheet.media) == 0 or (width == old_width and height == old_height): return false
+    let old: [4096]i8  # CSS_MEDIA_LIMIT
+    let next: [4096]i8
+    css_media_evaluate(&sheet.media, &old[0], old_width, old_height)
+    css_media_evaluate(&sheet.media, &next[0], width, height)
     let keyframes: ptr<WebKeyframes> = buffer_data(&sheet.keyframes)
     for k in 0..buffer_len(&sheet.keyframes):
-        let bounds: CssMediaRange = keyframes[k].bounds
-        if web_media_crossed(bounds, old_width, old_height, width, height): return true
+        let query: i64 = keyframes[k].media
+        if max(0, css_media_state(&old[0], query)) != max(0, css_media_state(&next[0], query)): return true
     let rules: ptr<CssRule> = buffer_data(&sheet.rules)
     let i: i64 = 0
     while i < sheet.counts.rule_count:
-        let bounds: CssMediaRange = rules[i].bounds
-        if web_media_crossed(bounds, old_width, old_height, width, height): return true
+        let query: i64 = rules[i].media
+        if max(0, css_media_state(&old[0], query)) != max(0, css_media_state(&next[0], query)): return true
         i += 1
     let layers: ptr<CssLayer> = buffer_data(&sheet.layers)
     for j in 0..buffer_len(&sheet.layers):
-        let bounds: CssMediaRange = layers[j].bounds
-        if web_media_crossed(bounds, old_width, old_height, width, height): return true
+        let query: i64 = layers[j].media
+        if max(0, css_media_state(&old[0], query)) != max(0, css_media_state(&next[0], query)): return true
     return false

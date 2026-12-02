@@ -961,15 +961,14 @@ unsafe fn browser_video_click_view(page: ptr<BrowserPage>, scroll_y: i64, x: i64
         if browser_video_pause(video): return true
     return browser_video_start(page, node)
 
-unsafe fn browser_media_attribute(page: ptr<BrowserPage>, node: i64, bounds: ptr<CssMediaRange>, size: i64) -> bool:
+unsafe fn browser_media_attribute(page: ptr<BrowserPage>, node: i64, sheet: ptr<BrowserStyleSheet>, size: i64) -> i64:
     let index: i64 = css_find_html_attribute(page.source, &page.nodes[node], page.attributes, "media")
-    if index < 0 or not page.attributes[index].has_value: return true
+    if index < 0 or not page.attributes[index].has_value: return CSS_MEDIA_TRUE
     let media: [513]char
     let attr: ptr<HtmlAttribute> = &page.attributes[index]
     let n: i64 = html_decode_attribute_range(page.source as ptr<char>, size, attr, &media[0], 513)
-    if n < 0: return false
-    let start: i64 = css_trim_start(&media[0], 0, n)
-    return start == n or css_media_range(&media[0], start, n, bounds)
+    if n < 0: return CSS_MEDIA_FALSE
+    return css_media_parse(&media[0], 0, n, &sheet.media, CSS_MEDIA_TRUE)
 
 struct BrowserCssSource:
     url: string
@@ -980,6 +979,18 @@ struct BrowserCssLoad:
     page: ptr<BrowserPage>
     sheet: ptr<BrowserStyleSheet>
     assets: ptr<BrowserAssets>
+
+struct BrowserMediaUse:
+    rules: i64
+    layers: i64
+    frames: i64
+
+unsafe fn browser_media_use(sheet: ptr<BrowserStyleSheet>) -> BrowserMediaUse:
+    return BrowserMediaUse(sheet.counts.rule_count, buffer_len(&sheet.layers), buffer_len(&sheet.keyframes))
+
+unsafe fn browser_release_unused_media(sheet: ptr<BrowserStyleSheet>, offset: i64, before: BrowserMediaUse):
+    if sheet.counts.rule_count == before.rules and buffer_len(&sheet.layers) == before.layers and buffer_len(&sheet.keyframes) == before.frames:
+        sheet.media.storage.len = offset
 
 unsafe fn browser_css_import_url(p: ptr<char>, at: ptr<i64>, end: i64, href: ptr<char>) -> bool:
     let start: i64 = css_trivia(p, at[0], end)
@@ -1013,29 +1024,28 @@ unsafe fn browser_css_import_url(p: ptr<char>, at: ptr<i64>, end: i64, href: ptr
     at[0] = next
     return true
 
-unsafe fn browser_css_import_conditions(p: ptr<char>, start: i64, end: i64, bounds: ptr<CssMediaRange>) -> bool:
+unsafe fn browser_css_import_conditions(p: ptr<char>, start: i64, end: i64, media: i64, queries: ptr<Buffer<CssMediaNode>>) -> i64:
     let at: i64 = css_trivia(p, start, end)
-    if at < 0: return false
+    if at < 0: return CSS_MEDIA_FALSE
     if end - at >= 9 and css_range_equal(p as string, at, 9, "supports("):
         let first: i64 = css_trivia(p, at + 9, end)
-        if first < 0: return false
+        if first < 0: return CSS_MEDIA_FALSE
         let close: i64 = first
-        if css_find_delimiter(p, &close, end, ')', ')') < 0 or close == end or close - first > 4096: return false
+        if css_find_delimiter(p, &close, end, ')', ')') < 0 or close == end or close - first > 4096: return CSS_MEDIA_FALSE
         let last: i64 = css_value_end(p, first, close)
         let supports: i64 = web_supports_condition(p, first, last)
         if supports < 0: supports = web_supports_declaration(p, first, last)
-        if supports <= 0: return false
+        if supports <= 0: return CSS_MEDIA_FALSE
         at = css_trivia(p, close + 1, end)
-        if at < 0: return false
-    if not css_media_range(p, at, end, bounds): return false
-    return bounds.min_width <= bounds.max_width and bounds.min_height <= bounds.max_height and bounds.orientation != 3
+        if at < 0: return CSS_MEDIA_FALSE
+    return css_media_parse(p, at, end, queries, media)
 
 struct BrowserCssImport:
-    bounds: CssMediaRange
+    media: i64
     name: i64
     name_end: i64
 
-unsafe fn browser_css_import_rule(p: ptr<char>, start: i64, end: i64, href: ptr<char>, rule: ptr<BrowserCssImport>) -> bool:
+unsafe fn browser_css_import_rule(p: ptr<char>, start: i64, end: i64, href: ptr<char>, rule: ptr<BrowserCssImport>, queries: ptr<Buffer<CssMediaNode>>) -> bool:
     if not browser_css_import_url(p, &start, end, href): return false
     let word: i64 = css_trivia(p, start, end)
     if word < 0: return false
@@ -1053,7 +1063,8 @@ unsafe fn browser_css_import_rule(p: ptr<char>, start: i64, end: i64, href: ptr<
             rule.name = name
             rule.name_end = stop
             start = stop + 1
-    return browser_css_import_conditions(p, start, end, &rule.bounds)
+    rule.media = browser_css_import_conditions(p, start, end, rule.media, queries)
+    return rule.media >= 0
 
 unsafe fn browser_css_target(page: ptr<BrowserPage>, parent: ptr<BrowserCssSource>, href: string, output: ptr<char>) -> bool:
     if parent == (0 as ptr<BrowserCssSource>): return browser_asset_target(page, href, output)
@@ -1077,7 +1088,7 @@ unsafe fn browser_css_cycle(parent: ptr<BrowserCssSource>, url: string) -> bool:
         parent = parent.previous
     return false
 
-unsafe fn browser_collect_css(load: ptr<BrowserCssLoad>, source: ptr<BrowserCssSource>, p: ptr<char>, length: i64, bounds: CssMediaRange, depth: i64, reserved: i64):
+unsafe fn browser_collect_css(load: ptr<BrowserCssLoad>, source: ptr<BrowserCssSource>, p: ptr<char>, length: i64, query: i64, depth: i64, reserved: i64):
     let start: i64 = 0
     let layer: i64 = 0
     if source != (0 as ptr<BrowserCssSource>): layer = source.layer
@@ -1106,17 +1117,22 @@ unsafe fn browser_collect_css(load: ptr<BrowserCssLoad>, source: ptr<BrowserCssS
             at += 1
             if not is_import: continue
             let href: [8193]char
-            let rule: BrowserCssImport = BrowserCssImport(bounds, -1, -1)
-            if not browser_css_import_rule(p, end, stop, &href[0], &rule): continue
+            let media_offset: i64 = sheet.media.storage.len
+            let rule: BrowserCssImport = BrowserCssImport(query, -1, -1)
+            if not browser_css_import_rule(p, end, stop, &href[0], &rule, &sheet.media): continue
             # Each fragment retains its parser boundary, and layer statements before the import retain their order.
             let source_offset: i64 = sheet.source.len - start
-            if browser_sheet_add_layer(sheet, p + start, at - start, true, bounds, layer) < 0: return
+            if browser_sheet_add_layer(sheet, p + start, at - start, query, layer) < 0:
+                sheet.media.storage.len = media_offset
+                return
             start = at
+            let before: BrowserMediaUse = browser_media_use(sheet)
+            defer browser_release_unused_media(sheet, media_offset, before)
             let import_layer: i64 = layer
             if rule.name >= 0:
                 # The import's layer exists even if the fetch fails.
                 let layer_bytes: i64 = sheet.layers.storage.len
-                import_layer = css_layer_prelude(sheet.source.data as ptr<char>, source_offset + rule.name, source_offset + rule.name_end, layer, true, rule.bounds, &sheet.layers)
+                import_layer = css_layer_prelude(sheet.source.data as ptr<char>, source_offset + rule.name, source_offset + rule.name_end, layer, true, rule.media, &sheet.layers)
                 if import_layer < 0:
                     sheet.layers.storage.len = layer_bytes
                     continue
@@ -1133,8 +1149,8 @@ unsafe fn browser_collect_css(load: ptr<BrowserCssLoad>, source: ptr<BrowserCssS
             let url: string = (&final[0]) as string
             if browser_css_cycle(source, url): continue
             let child: BrowserCssSource = BrowserCssSource(url, source, import_layer)
-            browser_collect_css(load, &child, body.data as ptr<char>, body.len, rule.bounds, depth + 1, keep)
-    browser_sheet_add_layer(sheet, p + start, length - start, true, bounds, layer)
+            browser_collect_css(load, &child, body.data as ptr<char>, body.len, rule.media, depth + 1, keep)
+    browser_sheet_add_layer(sheet, p + start, length - start, query, layer)
 
 unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTransfer>, policy: BrowserPolicy) -> i64:
     let visual: ptr<BrowserVisual> = &page.storage.visual
@@ -1150,13 +1166,12 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
     if reset < 0: return reset
     sheet.block_inline = policy.block_style_attributes
     let defaults: string = "head, title, style, script, link, meta, base, template { display:none } html, body, main, header, footer, section, article, nav, aside, div, h1, h2, h3, h4, h5, h6, p, ul, ol, li, blockquote, pre, hr, form, address, figure, figcaption, details, summary, caption, tbody, thead, tfoot, td, th, dl, dt, dd { display:block } body { margin:8px } p, ul, ol, blockquote, pre, dl { margin:1em 0 } h1, h2, h3, h4, h5, h6, b, strong, th { font-weight:bold } h1 { font-size:2em; margin:.67em 0 } h2 { font-size:1.5em; margin:.83em 0 } h3 { font-size:1.17em; margin:1em 0 } h4, h5, h6 { margin:1em 0 } small { font-size:.83em } i, em, address { font-style:italic } a { color:#0000ee; text-decoration:underline } pre, code, kbd, samp { font-family:monospace } pre { white-space:pre } table { display:table } tr { display:table-row } th { text-align:center } ul, ol { padding-left:40px } blockquote, figure { margin:1em 40px } hr { border:1px solid #808080; margin:.5em 0 } button { display:block; width:fit-content; background:#efefef; border:1px solid #767676; padding:4px 10px; font-family:sans-serif; font-size:14px }"
-    let bounds: CssMediaRange = css_all_media()
-    if browser_sheet_add(sheet, defaults as ptr<char>, __volt_strlen(defaults), true, bounds) < 0: return -22
+    if browser_sheet_add(sheet, defaults as ptr<char>, __volt_strlen(defaults), CSS_MEDIA_TRUE) < 0: return -22
     let media_defaults: string = "video {display:block;background:#101827;object-fit:contain} source, track {display:none}"
-    if browser_sheet_add(sheet, media_defaults as ptr<char>, __volt_strlen(media_defaults), true, bounds) < 0: return -22
+    if browser_sheet_add(sheet, media_defaults as ptr<char>, __volt_strlen(media_defaults), CSS_MEDIA_TRUE) < 0: return -22
     if page.storage.js.pid > 0:
         let rule: string = "noscript { display:none }"
-        browser_sheet_add(sheet, rule as ptr<char>, __volt_strlen(rule), true, bounds)
+        browser_sheet_add(sheet, rule as ptr<char>, __volt_strlen(rule), CSS_MEDIA_TRUE)
     sheet.defaults = sheet.counts.rule_count
     let assets: BrowserAssets
     if transfer != (0 as ptr<HttpTransfer>):
@@ -1190,12 +1205,15 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
             tag = ancestor.parent
         if inert: continue
         if poster: visual.has_video = true
-        bounds = css_all_media()
-        if (css or link_tag) and not browser_media_attribute(page, current, &bounds, size): continue
         if css:
             if node.first_child >= 0 and not policy.block_style_elements:
                 let child: ptr<HtmlNode> = &page.nodes[node.first_child]
-                if child.kind == HTML_TEXT_NODE: browser_collect_css(&css_load, 0 as ptr<BrowserCssSource>, source + child.text_start, child.text_length, bounds, 0, 0)
+                if child.kind == HTML_TEXT_NODE:
+                    let offset: i64 = sheet.media.storage.len
+                    let before: BrowserMediaUse = browser_media_use(sheet)
+                    let query: i64 = browser_media_attribute(page, current, sheet, size)
+                    if query >= 0: browser_collect_css(&css_load, 0 as ptr<BrowserCssSource>, source + child.text_start, child.text_length, query, 0, 0)
+                    browser_release_unused_media(sheet, offset, before)
             continue
         if assets.transfer.deadline <= 0 or (policy.present and browser_web_prefix(page.url) == 0): continue
         if (link_tag and policy.block_styles) or (image and policy.block_images): continue
@@ -1226,10 +1244,15 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
             if browser_image_reuse(&visual.images, current, address): continue
             if visual.images.count >= BROWSER_IMAGE_LIMIT or visual.images.pixels >= BROWSER_IMAGE_PIXELS: continue
         if link_tag:
+            let offset: i64 = sheet.media.storage.len
+            let before: BrowserMediaUse = browser_media_use(sheet)
+            defer browser_release_unused_media(sheet, offset, before)
+            let query: i64 = browser_media_attribute(page, current, sheet, size)
+            if query < 0: continue
             let final: [8193]char
             if browser_fetch_asset(page, address, &data, &assets, &media, limit, &final[0]) < 0: continue
             let base: BrowserCssSource = BrowserCssSource((&final[0]) as string, 0 as ptr<BrowserCssSource>, 0)
-            browser_collect_css(&css_load, &base, data.data as ptr<char>, data.len, bounds, 0, 0)
+            browser_collect_css(&css_load, &base, data.data as ptr<char>, data.len, query, 0, 0)
         elif browser_fetch_asset(page, address, &data, &assets, &media, limit, 0 as ptr<char>) == 0:
             browser_image_add(&visual.images, current, &data, media.mime, address)
     return 0

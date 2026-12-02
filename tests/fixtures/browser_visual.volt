@@ -46,7 +46,7 @@ unsafe fn visual_check(path: string) -> i64:
     if page.boxes[spacer].width != 320 or page.boxes[spacer].height != 120: panic("viewport units did not resolve")
     if browser_reflow_page(&page, &spare, BrowserViewport(640, 320)) != 0: panic("height-only reflow failed")
     if page.boxes[spacer].height != 80 or page.boxes[spacer].width != 320: panic("viewport length did not follow height")
-    let height_media: string = "<style>body{margin:0}#spacer{width:20px;height:10px;animation:draw 0s forwards}@keyframes draw{to{background:red}}@media (height >= 480px){#spacer{height:20px}}@media (orientation:portrait){@keyframes draw{to{background:blue}}}</style><div id='spacer'></div>"
+    let height_media: string = "<style>body{margin:0}#spacer{width:20px;height:10px;animation:draw 0s forwards}@keyframes draw{to{background:red}}@media (height >= 480px), print{#spacer{height:20px}}@media not ((aspect-ratio > 1) or (width < 1px)){@keyframes draw{to{background:blue}}}</style><div id='spacer'></div>"
     data.len = 0
     if http_append_text(&data, height_media) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
     if browser_prepare_document(&data, "height-media.html", &page, 640) != 0: panic("height media layout")
