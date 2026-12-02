@@ -162,31 +162,44 @@ struct BrowserReadingPosition:
     inset: i64
 
 unsafe fn browser_is_word(page: ptr<BrowserPage>, fragment: ptr<CssFlowFragment>) -> bool:
-    return fragment.byte_length > 0 and (fragment.byte_length != 1 or page.flow_text[fragment.byte_start] != ' ')
+    return fragment.pseudo == 0 and fragment.byte_length > 0 and (fragment.byte_length != 1 or page.flow_text[fragment.byte_start] != ' ')
 
 unsafe fn browser_reading_position(page: ptr<BrowserPage>, offset: i64) -> BrowserReadingPosition:
     let node: i64 = -1
     let word: i64 = 0
     let i: i64 = 0
+    let best: BrowserReadingPosition = BrowserReadingPosition(-1, 0, 0)
+    let top: i64 = 9223372036854775807
+    let left: i64 = 9223372036854775807
+    let positions: ptr<WebScrollPosition> = browser_scroll_positions(page)
     while i < page.fragment_count:
         let fragment: ptr<CssFlowFragment> = &page.fragments[i]
+        i += 1
+        if fragment.pseudo != 0: continue
         if fragment.node_index != node:
             node = fragment.node_index
             word = 0
-        if browser_is_word(page, fragment):
+        if positions != (0 as ptr<WebScrollPosition>) and positions[node].fixed_root > 0: continue
+        if browser_is_word(page, fragment) and not page.boxes[node].hidden:
             let height: i64 = fragment.line_height
             if height == 0: height = 16
-            if fragment.y + height > offset: return BrowserReadingPosition(node, word, offset - fragment.y)
+            # Flexbox can reverse the vertical order without changing DOM fragment order.
+            if fragment.y + height > offset and (fragment.y < top or (fragment.y == top and fragment.x < left)):
+                best = BrowserReadingPosition(node, word, offset - fragment.y)
+                top = fragment.y
+                left = fragment.x
             word += 1
-        i += 1
-    return BrowserReadingPosition(-1, 0, 0)
+    return best
 
 unsafe fn browser_reading_offset(page: ptr<BrowserPage>, position: BrowserReadingPosition, fallback: i64) -> i64:
+    if position.node < 1 or position.node >= page.node_count or page.boxes[position.node].hidden: return fallback
+    let positions: ptr<WebScrollPosition> = browser_scroll_positions(page)
+    if positions != (0 as ptr<WebScrollPosition>) and positions[position.node].fixed_root > 0: return fallback
     let word: i64 = position.word
     let i: i64 = 0
     while i < page.fragment_count:
         let fragment: ptr<CssFlowFragment> = &page.fragments[i]
-        if fragment.node_index > position.node: break
+        if css_fragment_paint_node(fragment) > position.node: break
         if fragment.node_index == position.node and browser_is_word(page, fragment):
             if word == 0: return fragment.y + position.inset
             word -= 1
@@ -292,7 +305,8 @@ unsafe fn browser_poll_load(c: ptr<BrowserControls>, controller: ptr<BrowserNavi
     if SDL_AtomicGet(&job.state) != BROWSER_LOAD_READY: return false
     let result: i64 = job.result
     if result == 0:
-        result = browser_reflow_page(&job.page, controller.candidate_page, browser_viewport(c, c.zoom))
+        # A candidate is still on its initial style until it is presented.
+        result = browser_reflow_page_at(&job.page, controller.candidate_page, browser_viewport(c, c.zoom), WEB_ANIMATION_NO_TRANSITION)
         if result == 0: result = min(0, http_remaining_ms(job.deadline))
         if result == 0:
             browser_swap_page(controller, &job.page, &job.source)
@@ -434,7 +448,7 @@ unsafe fn browser_hover(c: ptr<BrowserControls>, controller: ptr<BrowserNavigati
     if browser_rect_contains(pane, x, y):
         let px: i64 = (x - pane.x) / c.zoom
         let py: i64 = (y - pane.y) / c.zoom
-        if browser_video_hit(page, px, py + controller.scroll.offset) > 0:
+        if browser_video_hit_view(page, controller.scroll.offset, px, py, browser_view_height(c)) > 0:
             c.hover_action = CHROME_VIDEO
             return
         let href: [8193]char
@@ -501,8 +515,8 @@ unsafe fn browser_script_click(c: ptr<BrowserControls>, controller: ptr<BrowserN
     if deadline < 0: return false
     let count: i64 = 0
     let node: i64 = browser_find_hit(page, controller.scroll.offset, x, y, browser_view_height(c), 0 as ptr<char>)
-    if node < 0:
-        # Block buttons also receive clicks on their background, not only their glyphs.
+    if node < 0 and not page.visual:
+        # Legacy hit testing walks runs, but block buttons also receive background clicks.
         let i: i64 = js.target_count
         while i > 0:
             i -= 1
@@ -607,7 +621,7 @@ unsafe fn browser_handle_click(c: ptr<BrowserControls>, controller: ptr<BrowserN
         if browser_rect_contains(pane, x, y):
             let px: i64 = (x - pane.x) / c.zoom
             let py: i64 = (y - pane.y) / c.zoom
-            if browser_video_click(page, px, py + controller.scroll.offset):
+            if browser_video_click_view(page, controller.scroll.offset, px, py, browser_view_height(c)):
                 if c.focused: browser_reset_address(c, page.url)
                 c.page_dirty = true
                 return true
@@ -824,7 +838,8 @@ unsafe fn browser_run_window(controller: ptr<BrowserNavigationController>, initi
                 dirty = true
             elif browser_poll_load(&c, controller): dirty = true
             if not c.pending: SDL_SetWindowTitle(window, &c.title[0])
-        if controller.active_page.visual and browser_video_poll(&controller.active_page.storage.visual.video):
+        let video_changed: bool = controller.active_page.visual and browser_video_poll(&controller.active_page.storage.visual.video)
+        if video_changed or browser_animation_due(controller.active_page):
             c.page_dirty = true
             dirty = true
         if dirty:
@@ -972,15 +987,18 @@ unsafe fn browser_tab_release(session: ptr<BrowserSession>, slot: i64):
     tab.opened = false
     session.count -= 1
 
-unsafe fn browser_session_select(session: ptr<BrowserSession>, slot: i64) -> bool:
-    if slot < 0 or slot >= CHROME_TAB_LIMIT: return false
-    if not session.tabs[slot].opened or slot == session.current: return false
+unsafe fn browser_session_activate(session: ptr<BrowserSession>, slot: i64):
     session.current = slot
     let tab: ptr<BrowserTab> = &session.tabs[slot]
     tab.controls.width = session.width
     tab.controls.height = session.height
+    browser_session_sync(session)
     browser_fit_page(&tab.controls, &tab.controller, tab.controls.zoom, false)
-    tab.controls.page_dirty = true
+
+unsafe fn browser_session_select(session: ptr<BrowserSession>, slot: i64) -> bool:
+    if slot < 0 or slot >= CHROME_TAB_LIMIT: return false
+    if not session.tabs[slot].opened or slot == session.current: return false
+    browser_session_activate(session, slot)
     return true
 
 unsafe fn browser_copy_label(destination: ptr<char>, source: string):
@@ -1014,12 +1032,7 @@ unsafe fn browser_session_close_current(session: ptr<BrowserSession>) -> bool:
     while step < CHROME_TAB_LIMIT and not session.tabs[cursor].opened:
         cursor = (cursor + 1) % CHROME_TAB_LIMIT
         step += 1
-    session.current = cursor
-    let tab: ptr<BrowserTab> = &session.tabs[session.current]
-    tab.controls.width = session.width
-    tab.controls.height = session.height
-    browser_fit_page(&tab.controls, &tab.controller, tab.controls.zoom, false)
-    tab.controls.page_dirty = true
+    browser_session_activate(session, cursor)
     return true
 
 unsafe fn browser_session_cycle(session: ptr<BrowserSession>, backwards: bool) -> bool:
@@ -1038,7 +1051,7 @@ unsafe fn browser_session_key(session: ptr<BrowserSession>, key: i64, shift: boo
     if key == SDL_KEY_NEW_TAB:
         let slot: i64 = browser_tab_open(session, "about:home", true)
         if slot < 0: return false
-        session.current = slot
+        browser_session_activate(session, slot)
         return true
     if key == SDL_KEY_CLOSE_TAB: return browser_session_close_current(session)
     if key == SDL_KEY_NEXT_TAB: return browser_session_cycle(session, shift)
@@ -1069,7 +1082,7 @@ unsafe fn browser_session_handle_events(session: ptr<BrowserSession>, events: pt
             if hit == -1:
                 let slot: i64 = browser_tab_open(session, "about:home", true)
                 if slot >= 0:
-                    session.current = slot
+                    browser_session_activate(session, slot)
                     changed = true
             elif hit >= 0:
                 if browser_session_select(session, hit): changed = true
@@ -1129,13 +1142,10 @@ unsafe fn browser_run_session(session: ptr<BrowserSession>, initial: string) -> 
         let handled: i64 = browser_dispatch_batch(window, renderer, &canvas, &tab.controls, &tab.controller, &events)
         if handled < 0: return 1
         let dirty: bool = handled > 0
-        if browser_session_handle_events(session, &events):
-            browser_session_sync(session)
-            dirty = true
+        session.width = tab.controls.width
+        session.height = tab.controls.height
+        if browser_session_handle_events(session, &events): dirty = true
         let current: ptr<BrowserTab> = &session.tabs[session.current]
-        if current.controls.width != session.width or current.controls.height != session.height:
-            session.width = current.controls.width
-            session.height = current.controls.height
         if browser_poll_script_click(&current.controls, &current.controller): dirty = true
         if current.controls.pending:
             if current.controls.job == (0 as ptr<BrowserLoadJob>):
@@ -1144,7 +1154,8 @@ unsafe fn browser_run_session(session: ptr<BrowserSession>, initial: string) -> 
                 dirty = true
             elif browser_poll_load(&current.controls, &current.controller): dirty = true
             if not current.controls.pending: SDL_SetWindowTitle(window, &current.controls.title[0])
-        if current.controller.active_page.visual and browser_video_poll(&current.controller.active_page.storage.visual.video):
+        let video_changed: bool = current.controller.active_page.visual and browser_video_poll(&current.controller.active_page.storage.visual.video)
+        if video_changed or browser_animation_due(current.controller.active_page):
             current.controls.page_dirty = true
             dirty = true
         if dirty:

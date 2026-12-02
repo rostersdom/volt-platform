@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the window's renderer through the headless screenshot entry point."""
 import base64
+from array import array
 from contextlib import contextmanager
 import ctypes
 import gzip
@@ -64,7 +65,8 @@ class Screenshot:
             self.height = c.cairo_image_surface_get_height(image)
             self.stride = c.cairo_image_surface_get_stride(image) // 4
             c.cairo_surface_flush(image)
-            self.pixels = c.cairo_image_surface_get_data(image)[:self.stride * self.height]
+            self.pixels = array("I")
+            self.pixels.frombytes(ctypes.string_at(c.cairo_image_surface_get_data(image), self.stride * self.height * 4))
         finally:
             c.cairo_surface_destroy(image)
 
@@ -135,6 +137,53 @@ article { min-height: 42px; padding: 6px; background: #ff0000; }
         for left, right in (wide, thin):
             self.assertLess(abs((left + right) / 2 - 320), 3)
 
+    def test_generated_content_text_cascade_and_descendant_order(self):
+        style = '''<style>body {margin:0; font:20px/30px monospace; color:#123456}
+main > a:link::before, .absent {content:"bad"; color:#ff0000; font-style:italic}
+#label::before {content:'[' attr(data-prefix) '\\5d '; color:#008000 !important; --ink:blue}
+#label::before {content:url(missing.png); color:red}
+a::after {content:var(--suffix); --suffix:'!'; font-weight:bold; color:var(--ink)}
+a em {color:var(--ink)}
+a::before em, :is(a::before) {color:red}
+.gone::before {content:'bad'; display:none}
+.gone::after {content:'bad'; content:normal !important}
+.ghost {display:none}
+img::before {content:'bad'}
+</style>'''
+        actual = self.render(style + '''<main style="--ink:#005580"><a id="label" href="#label"
+data-prefix="go&amp;&lt;b&gt;">Hello<em>VOLT</em><span class="ghost">hidden</span></a><span class="gone"></span><img></main>''')
+        expected = self.render('''<style>body {margin:0; font:20px/30px monospace; color:#123456}</style>
+<main><a href="#label"><span style="color:#008000;font-style:italic">[go&amp;&lt;b&gt;]</span>Hello<em style="color:#005580">VOLT</em><b style="color:#005580">!</b></a></main>''')
+        self.assertTrue(actual.pixels == expected.pixels)
+
+    def test_generated_content_block_paint_layers_math_and_csp(self):
+        rules = '''<style>body {margin:0}
+@layer lower, upper;
+@supports selector(::before) and (content:attr(data-label)) {
+  @layer upper {section::before {content:""; display:block; width:calc(12px + 8px); height:10px; background:red}}
+  @layer lower {#notice::before {background:#ffff00}}
+  section:after {content:""; display:block; width:25px; height:12px; background:blue}
+}
+section div {width:30px; height:15px; background:#008000}
+</style>'''
+        page = '<section id="notice"><div></div></section>'
+        actual = self.render(rules + page)
+        self.assertEqual([actual.rgb(5, y) for y in (0, 9, 10, 24, 25, 36, 37)],
+                         [0xFF0000, 0xFF0000, 0x008000, 0x008000, 0x0000FF, 0x0000FF, 0xFFFFFF])
+        self.assertEqual([actual.rgb(x, 5) for x in (19, 20)], [0xFF0000, 0xFFFFFF])
+        baseline = self.render(page)
+        blocked = self.render('<meta http-equiv="Content-Security-Policy" content="style-src \'none\'">' + rules + page)
+        self.assertTrue(blocked.pixels == baseline.pixels)
+
+    def test_generated_text_limit_keeps_ordinary_content(self):
+        payload = "X" * 4094
+        image = self.render(f'''<style>body {{margin:0}}
+span::before {{content:"{payload}"; display:block; height:2px; color:transparent; background:red}}
+div {{height:8px; background:blue}}
+</style>''' + "<span></span>" * 65 + "<div></div>")
+        self.assertEqual([image.rgb(5, y) for y in (0, 127, 128, 135, 136)],
+                         [0xFF0000, 0xFF0000, 0x0000FF, 0x0000FF, 0xFFFFFF])
+
     def test_font_shorthand_and_light_color_match_longhands(self):
         sample = '<body><p style="margin:0">Proportional text</p></body>'
         shorthand = self.render('''<style>html{background:light-dark(#edf2f7, #162433)}
@@ -166,6 +215,397 @@ article[data-label="hot&amp;cold"] { background:#112244 }
 <article class="card" data-label="hot&amp;cold"></article>''')
         self.assertEqual([image.rgb(10, y) for y in (30, 50, 70, 90, 110)],
                          [0x2266AA, 0x126633, 0x995533, 0xCC2255, 0xD89922])
+
+    def test_custom_properties_inherit_computed_values_and_follow_the_cascade(self):
+        (self.site / 'theme.css').write_text('''
+body {margin:0; --ink:#246890; --block:20px; --alias:var(--ink); --Tone:#368057}
+article {--ink:#953235; height:var(--block); background:var(--alias)}
+article.special {--ink:#516286 !important; background:var(--ink); width:var(--inline-width, 80px)}
+article.later {background:var(--ink); background:#745189}
+article.reset {--alias:initial; background:var(--alias, var(--missing, #324864))}
+article.case {background:var(--tone, var(--Tone)); padding:var(--empty,) 0}
+article.fallback {--ink:var(--missing, unset); background:var(--ink)}
+@media (min-width:600px) {body {--block:24px}}
+''', encoding='utf-8')
+        image = self.render('''<link rel="stylesheet" href="theme.css">
+<article></article><article class="special" style="--ink:#a31919; --inline-width:120px"></article>
+<article class="later"></article><article class="reset"></article><article class="case"></article>
+<article class="fallback"></article>''')
+        self.assertEqual([image.rgb(5, y) for y in (0, 23, 24, 48, 72, 96, 119, 120, 143, 144)],
+                         [0x246890, 0x246890, 0x516286, 0x745189, 0x324864, 0x368057, 0x368057,
+                          0x246890, 0x246890, 0xFFFFFF])
+        self.assertEqual([image.rgb(x, 30) for x in (100, 119, 120)], [0x516286, 0x516286, 0xFFFFFF])
+
+    def test_cascade_layers_across_linked_and_embedded_sheets(self):
+        (self.site / 'theme.css').write_text('''
+@layer theme { #normal { background:red } #important { background:#335588 !important } }
+@layer base { #nested { background:red } }
+@layer { #anonymous { background:red } }
+''', encoding='utf-8')
+        image = self.render('''<style>@layer theme, base, components; @layer components.inner, components.outer;</style>
+<link rel="stylesheet" href="theme.css">
+<style>
+body { margin:0 } article { height:16px }
+@layer base { .normal { background:#227755 } .important { background:red!important } }
+@supports (display:grid) { @layer components { @layer outer { .nested { background:#884477 } } } }
+@layer components.inner { #nested { background:red } }
+@layer { .anonymous { background:#116688 } }
+article.unlayered { background:#775522 }
+@layer components { #unlayered { background:red } }
+#important { background:red!important }
+</style><article id="normal" class="normal"></article><article id="important" class="important"></article>
+<article id="nested" class="nested"></article><article id="anonymous" class="anonymous"></article>
+<article id="unlayered" class="unlayered"></article>''')
+        self.assertEqual([image.rgb(10, y) for y in (8, 24, 40, 56, 72)],
+                         [0x227755, 0x335588, 0x884477, 0x116688, 0x775522])
+
+    def test_cascade_layers_respect_csp_and_do_not_fetch_imports(self):
+        seen = []
+        documents = {
+            '/': ('text/html', b'<style>@layer theme;</style><link rel="stylesheet" href="allowed.css">'
+                  b'<body style="background:blue">'),
+            '/allowed.css': ('text/css', b'@layer base,theme; @import url("extra.css") layer(theme);'
+                             b'@layer theme { body { background:#227755 } }'
+                             b'@layer base { body { background:red } }'),
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                if self.path not in documents:
+                    self.send_error(404)
+                    return
+                mime, body = documents[self.path]
+                self.send_response(200)
+                self.send_header('Content-Type', mime)
+                self.send_header('Content-Length', str(len(body)))
+                if self.path == '/':
+                    self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.HTTPServer(('127.0.0.1', 0), Handler) as server, self.running(server):
+            image = self.render(f'http://127.0.0.1:{server.server_port}/')
+        self.assertEqual(image.rgb(100, 100), 0x227755)
+        self.assertEqual(seen, ['/', '/allowed.css'])
+
+    def test_custom_property_cycles_invalid_values_and_token_boundaries(self):
+        image = self.render('''<style>body {margin:0; --yes:#338899}
+article {height:20px; background:#b3393a}
+.cycle {--a:var(--yes, var(--b)); --b:var(--a); background:var(/* cycle */ --a, #3467aa)}
+.invalid {background:var(--unknown); width:100px}
+.bad-value {--wrong:12px; background:var(--wrong, #3467aa)}
+.token {--n:40; width:var(--n)px; --components:34, /* green */ 85, 51; background:rgb(var(--components))}
+.empty {--given: ; background:var(--given, #3467aa)}
+.branch-cycle {--x:var(--y) var(--z); --y:var(--x); --z:var(--x, #112233);
+               background:var(--z, #3467aa)}
+.syntax {--keep:#368057; --keep:var(no-prefix); --keep:var(--yes, var(no-prefix));
+         background:var(--keep); background:var(no-prefix)}
+.bad-token {--keep:#368057; --keep:red !unused; --keep:red ]; background:var(--keep)}
+</style><article class="cycle"></article><article class="invalid"></article>
+<article class="bad-value"></article><article class="token"></article><article class="empty"></article>
+<article class="branch-cycle"></article><article class="syntax"></article><article class="bad-token"></article>''')
+        self.assertEqual([image.rgb(50, y) for y in (10, 30, 50, 70, 90, 110, 130, 150)],
+                         [0x3467AA, 0xFFFFFF, 0xFFFFFF, 0x225533, 0xFFFFFF, 0x3467AA, 0x368057, 0x368057])
+        self.assertEqual(image.rgb(500, 70), 0x225533)
+
+    def test_css_wide_keywords_work_directly_and_through_var_fallbacks(self):
+        source = '''<style>body {margin:0; color:#226644; font:20px/24px sans-serif}
+section {background:#dce8ef; width:160px} section article {height:24px; width:80px; color:#992211}
+.first {background:inherit; color:var(--missing, initial); width:inherit}
+.second {background:initial; color:unset; width:initial}
+.third {background:var(--missing, inherit); color:inherit; width:var(--missing, inherit)}
+</style><section><article class="first">One</article><article class="second">Two</article>
+<article class="third">Three</article></section>'''
+        expected = '''<style>body {margin:0; color:#226644; font:20px/24px sans-serif}
+section {background:#dce8ef; width:160px} section article {height:24px}
+.first {background:#dce8ef; color:black; width:160px}
+.second {color:#226644; width:auto}
+.third {background:#dce8ef; color:#226644; width:160px}
+</style><section><article class="first">One</article><article class="second">Two</article>
+<article class="third">Three</article></section>'''
+        self.assertEqual(self.render(source).pixels, self.render(expected).pixels)
+
+    def test_structural_pseudo_classes_and_attribute_operators(self):
+        image = self.render('''<style>
+:root {background:#edf2f7} body {margin:0}
+html:first-of-type > body:only-of-type {--root-ink:#2266aa}
+article {height:16px; background:#252525}
+article:first-child[data-path^="/api/"] {background:var(--root-ink)}
+article:nth-child(2n + 2)[class~="note"] {background:#227755}
+article:nth-last-child(2)[data-file$=".png" i][data-blob*="hot & cold"] {background:#aa5511}
+article:last-child[lang|="pt"] {background:#775599}
+aside > article:only-child:empty {background:#345678}
+aside.filled > article:empty {background:#ff0000}
+main article:nth-of-type(-n + 2):nth-last-of-type(2) {background:#aa5511}
+main article:first-of-type {background:#2266aa}
+main article:last-of-type {background:#227755}
+</style><section>\n<!-- not an element --><article data-path="/api/one"></article>
+<article class="main note wide"></article><article data-file="Logo.PNG" data-blob="x hot &amp; cold y"></article>
+<article lang="pt-BR"></article></section><aside><article><!-- empty --></article></aside>
+<aside class="filled"><article>text</article></aside>
+<main><div></div><article></article><div></div><ARTICLE></ARTICLE><span></span><article></article></main>''')
+        self.assertEqual([image.rgb(120, y) for y in (8, 24, 40, 56, 72, 88, 104, 120, 136, 152)],
+                         [0x2266AA, 0x227755, 0xAA5511, 0x775599, 0x345678, 0x252525,
+                          0x2266AA, 0xAA5511, 0x227755, 0xEDF2F7])
+
+    def test_functional_selectors_use_the_right_specificity(self):
+        image = self.render('''<style>
+body {margin:0} article {height:16px; background:#252525}
+article.tint {background:#368057}
+:where(#not-here, article.soft) {background:#992211}
+article:is(.strong, #not-here) {background:#3467aa}
+article:not(.ignore, #not-here).third {background:#775599}
+article:is(:unimplemented-pseudo, :not(.ignore).forgiving) {background:#aa5511}
+article:not(:unimplemented-pseudo) {background:#ff0000}
+article:is(.invalid-arm, #unused.123) {background:#ff0000}
+article.invalid-arm {background:#368057}
+</style><article class="tint soft"></article><article class="tint strong"></article>
+<article class="third"></article><article class="forgiving"></article><article class="third ignore"></article>
+<article class="invalid-arm"></article>''')
+        self.assertEqual([image.rgb(25, y) for y in (8, 24, 40, 56, 72, 88)],
+                         [0x368057, 0x3467AA, 0x775599, 0xAA5511, 0x252525, 0x368057])
+
+    def test_generated_content_matches_complex_functional_selectors(self):
+        markup = '<main><div id="first"></div><div id="second"></div><div id="third"></div></main>'
+        common = '''<style>body{margin:0;font:16px/20px monospace} main > div {min-height:20px}</style>'''
+        source = '''<style>
+:is(#first, #absent) + :is(main > :is(#second, #third))::before {content:'prefix';color:#227755}
+:where(#second + div, #absent ~ div):not(#first > div)::after {content:'suffix';color:#3467aa}
+</style>'''
+        reference = '''<style>#second::before{content:'prefix';color:#227755}
+#third::after{content:'suffix';color:#3467aa}</style>'''
+        self.assertTrue(self.render(common + source + markup).pixels == self.render(common + reference + markup).pixels)
+
+    def test_has_matches_relative_selectors_without_leaving_its_anchor(self):
+        image = self.render('''<style>body{margin:0} article{height:16px;background:#252525}
+article.child:has(>/* child */ .target, #unused){background:#227755}
+article.child.special{background:red}
+article.deep:has(> .wrap .target){background:#3467aa}
+article.adjacent:has(+ .marker > .target){background:#775599}
+article.following:has(~ .marker .target){background:#aa5511}
+article.bad:has(> .target, :unknown), article.bad:has(> .target:has(*)),
+article.bad:has(> .target::before), article.bad:has(> .wrap + .marker){background:red}
+@supports selector(article:has(> .target)) {article.query{background:#118855}}
+@supports selector(article:has(.target, :unknown)) {article.query{background:red}}
+article.forgiving:has(:is(:has(*), > .target, .target)){background:#335577}
+article.forgiving:has(:is(:has(*)), > .valid){background:#664488}
+.marker, .target, .wrap {height:0}
+</style><article class="child special"><i class="target"></i></article>
+<article class="deep"><span class="wrap"><i class="target"></i></span></article>
+<article class="adjacent"></article> <!-- text between siblings --> <div class="marker"><i class="target"></i></div>
+<article class="following"></article><article class="bad"><div class="wrap"></div><i class="target"></i></article>
+<div class="marker"><i class="target"></i></div><article class="query"></article>
+<article class="forgiving"><i class="target"></i></article>
+<article class="forgiving"><span><em></em></span></article>
+<article class="forgiving"><i class="valid"></i></article>''')
+        self.assertEqual([image.rgb(40, y) for y in (8, 24, 40, 56, 72, 88, 104, 120, 136)],
+                         [0x227755, 0x3467AA, 0x775599, 0xAA5511, 0x252525, 0x118855, 0x335577, 0x252525, 0x664488])
+
+    def test_selector_lists_reject_invalid_arms_and_ignore_comment_tokens(self):
+        image = self.render('''<style>body{margin:0}article{height:16px;background:#333}
+section:has(.pick, :has(*)), #invalid{background:red}
+section:nth-child(1 of ::before), #invalid{background:red}
+article:has(>/* .fake #id */ .pick){background:red}
+article:has(> .pick/**/){background:#225577}
+/* leading */ article/* attached */:is(.ok, :unknown)/**/ {background:#336688}
+article:nth-child(1 of/* #fake */ .last){background:red}
+article:nth-child(1 of .last/**/){background:#227755}
+</style><article id="invalid"></article><article><i class="pick"></i></article>
+<article class="ok"></article><article class="last"></article>''')
+        self.assertEqual([image.rgb(25, y) for y in (8, 24, 40, 56)],
+                         [0x333333, 0x225577, 0x336688, 0x227755])
+
+    def test_relational_selectors_keep_later_arms_and_filter_large_sibling_groups(self):
+        page = '''<style>body{margin:0}article{height:16px;background:#333}
+article:has(.absent, > .pick){background:#225577}
+article:not(:has(.absent, > .pick)){background:red}
+article p{display:none} p:nth-child(1 of .pick){height:16px;background:#227755}
+</style><article><p class="pick"></p>''' + "<p></p>" * 4500 + "</article>"
+        page += '''<section><p></p>''' + "<p></p>" * 1100 + '''<p class="pick" id="target"></p></section>
+<style>section p{height:0;margin:0}section p.pick{height:16px;background:red}
+section p:nth-child(1 of p.pick){background:#227755}</style>'''
+        image = self.render(page)
+        self.assertEqual([image.rgb(25, y) for y in (8, 24)], [0x225577, 0x227755])
+
+    def test_structural_selectors_index_large_sibling_groups(self):
+        page = '''<style>body{margin:0}article{height:16px;background:#952244}
+section article:nth-child(9002):nth-of-type(9001):nth-last-of-type(2) {background:#227755}
+footer{height:480px}</style><section><span></span>'''
+        page += '<article></article>' * 9000 + '<article id="tail"></article><article></article></section><footer></footer>'
+        image = self.render(page, '#tail')
+        self.assertEqual([image.rgb(40, y) for y in (0, 15, 16, 31, 32)],
+                         [0x227755, 0x227755, 0x952244, 0x952244, 0xFFFFFF])
+
+    def test_nth_child_filters_siblings_and_uses_the_list_specificity(self):
+        image = self.render('''<style>body{margin:0} article{height:16px;background:#252525}
+article:nth-child(2 of.pick, #absent){background:#227755}
+article.pick.special{background:red}
+article:nth-last-child(1 of/* keep the selector */ section > .pick){background:#3467aa}
+article:nth-child(1 of .pick, :unknown), article:nth-of-type(1 of .pick),
+article:nth-child(1 of), article:nth-child(1of .pick){background:red}
+@supports selector(article:nth-child(1 of .pick)) {
+  article:first-child:not(.pick){background:#aa5511}
+}
+</style><section><article></article><article class="pick"></article>
+<article></article> <!-- not a sibling element --> <article class="pick special"></article>
+<article class="pick"></article><article></article></section>''')
+        self.assertEqual([image.rgb(40, y) for y in (8, 24, 40, 56, 72, 88)],
+                         [0xAA5511, 0x252525, 0x252525, 0x227755, 0x3467AA, 0x252525])
+
+    def test_media_ranges_use_both_viewport_axes(self):
+        (self.site / "screen.css").write_text("#linked{background:#225577}", encoding="utf-8")
+        image = self.render('''<link rel="stylesheet" href="screen.css" media="(orientation: landscape) and (height >= 480px)">
+<style>body{margin:0}div{height:16px;background:#333333}
+@media (400px < width <= 640px) and (height:480px) {#range{background:#226655}}
+@media only screen and (width >= 640px) and (max-height:480px) {#only{background:#335588}}
+@media (orientation:landscape) { @media (min-height:480px) {#nested{background:#775599}} }
+@media (height > 479.5px) and (640px <= width) {#decimal{background:#aa5511}}
+@media (height > 480px) {div{background:red}}
+@media (width < 640px) {div{background:red}}
+@media (640px <= width > 500px) {div{background:red}}
+@media (orientation:portrait) {div{background:red}}
+@media print {div{background:red}}
+@media{#empty{background:#338844}}
+@media not print {#negated{background:#884499}}
+@media not screen {div{background:red}}
+@media not and {div{background:red}}
+</style><div id="range"></div><div id="only"></div><div id="nested"></div><div id="decimal"></div><div id="linked"></div><div id="empty"></div><div id="negated"></div>''')
+        self.assertEqual([image.rgb(25, y) for y in (8, 24, 40, 56, 72, 88, 104)],
+                         [0x226655, 0x335588, 0x775599, 0xAA5511, 0x225577, 0x338844, 0x884499])
+
+    def test_supports_conditions_use_the_renderer_and_nest_with_media(self):
+        image = self.render('''<style>
+body {margin:0} article {height:16px; background:#252525}
+@supports (display: grid) /* note */ and (color: rgb(34, 85, 51)) {.first {background:#225533}}
+@supports (display: unknown) or selector(article:nth-child(2)) {.second {background:#3467aa}}
+@supports not (display: grid) {.first {background:#ff0000}}
+@supports not selector(article:unknowable) {.third {background:#aa5511}}
+@supports selector(article:is(.third, :unknowable)) {.third {background:#ff0000}}
+@supports selector(.123) {.third {background:#ff0000}}
+@supports (display:unknown) and (width:1px) or (display:flex) {.third {background:#ff0000}}
+@media screen and (min-width:600px) {
+  @supports ((display:flex) or (display:grid)) and (gap:2px) {
+    @media (max-width:650px) {.last {background:#775599}}
+    @media (min-width:700px) {.last {background:#ff0000}}
+  }
+}
+@media (min-width:600px)and(max-width:650px) {.last {background:#ff0000}}
+@supports (color:blue; display:block) {.first {background:#ff0000}}
+</style><article class="first"></article><article class="second"></article>
+<article class="third"></article><article class="last"></article>''')
+        self.assertEqual([image.rgb(25, y) for y in (8, 24, 40, 56)],
+                         [0x225533, 0x3467AA, 0xAA5511, 0x775599])
+
+    def test_conditional_group_recovery_keeps_following_rules(self):
+        image = self.render('''<style>body{margin:0}
+article{height:24px;background:#252525}
+@supports (display:grid) { article }
+@media all { @supports (display:flex) { @unknown incomplete } }
+article {background:#227755}
+</style><article></article>''')
+        self.assertEqual(image.rgb(25, 12), 0x227755)
+
+    def test_variable_limits_and_malformed_tokens_preserve_unrelated_styles(self):
+        chain = ';'.join(f'--chain{i}:var(--chain{i + 1})' for i in range(35))
+        image = self.render('''<style>body{margin:0}
+article{height:20px;background:#3467aa}
+.long{''' + chain + ''';--chain35:#123456;--tone:#227755!important/**/;--tone:#ff0000;
+      background:var(--tone, #ff0000);border:var(--chain0, none)}
+.token{background:#var(--tone,red);color:red}
+</style><article class="long"></article><article class="token"></article>''')
+        self.assertEqual([image.rgb(25, y) for y in (8, 28)], [0x227755, 0x3467AA])
+
+    def test_logical_box_properties_share_the_physical_cascade(self):
+        source = '''<style>body {margin:0; --space:8px}
+main {inline-size:200px; max-inline-size:160px; margin-inline:auto; margin-block:4px 6px;
+      padding-inline:var(--space) 12px; padding-left:16px; padding-block:6px 10px;
+      padding-block-end:12px !important; background:#3467aa}
+article {block-size:8px; min-block-size:20px; max-block-size:16px;
+         margin-inline-start:2px; margin-block-start:3px; background:#227755}
+footer {height:12px; background:#775599}
+</style><main style="padding-bottom:20px"><article></article></main><footer></footer>'''
+        expected = '''<style>body {margin:0} main {width:200px; max-width:160px;
+margin:4px auto 6px; padding:6px 12px 12px 16px; background:#3467aa}
+article {height:8px; min-height:20px; max-height:16px; margin:3px 0 0 2px; background:#227755}
+footer {height:12px; background:#775599}</style><main><article></article></main><footer></footer>'''
+        self.assertTrue(self.render(source).pixels == self.render(expected).pixels)
+
+    def test_css_math_mixes_units_and_resolves_at_the_box(self):
+        source = '''<style>:root{font-size:20px; --gutter:16px} body{margin:0}
+main {width:400px; height:100px; font-size:15px; background:#edf2f7}
+article {width:calc(75% - var(--gutter) + 2 * 1em + 0.5rem);
+         height:calc(60% / 2 + 5px); background:#3467aa}
+section {font-size:clamp(12px, 1rem, 30px); line-height:calc(1.5);
+         width:clamp(80px, min(200px, 25vw), 180px);
+         padding:calc(1px /* closing ) inside a comment */ + 2px) max(0px, 10px - 3px);
+         border:calc(2px * 2) solid #586988; background:#edf2f7}
+aside {width:clamp(90px, 200px, 60px); height:calc(10px + (2px + 3px) * 2); background:#227755}
+</style><main><article></article></main><section>Math</section><aside></aside>'''
+        expected = '''<style>:root{font-size:20px} body{margin:0}
+main {width:400px; height:100px; font-size:15px; background:#edf2f7}
+article {width:324px; height:35px; background:#3467aa}
+section {font-size:20px; line-height:1.5; width:160px; padding:3px 7px;
+         border:4px solid #586988; background:#edf2f7}
+aside {width:90px; height:20px; background:#227755}
+</style><main><article></article></main><section>Math</section><aside></aside>'''
+        self.assertTrue(self.render(source).pixels == self.render(expected).pixels)
+
+    def test_css_math_respects_types_precedence_and_fallback(self):
+        image = self.render('''<style>body{margin:0}
+article {width:100px; height:20px; background:#227755}
+.invalid {width:calc(30px + 2); height:calc(50px / 0)}
+.spacing {width:calc(10px+20px); height:calc(10px +20px)}
+.dimensions {width:calc(10px * 2px); height:clamp(12px, 18px)}
+.precedence {width:calc((20px + 30px) * 2 / 2 + 10px); background:#3467aa}
+.zero {width:min(calc(1px - 2px), 200px)}
+@supports (width:clamp(10px, calc(10% + 20px), 80px)) {.precedence {height:24px}}
+@supports (width:calc(1px + 2)) {.precedence {background:#ff0000}}
+</style><article class="invalid"></article><article class="spacing"></article>
+<article class="dimensions"></article><article class="precedence"></article>
+<article class="zero"></article>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((99, 19), (99, 39), (99, 59), (59, 83),
+                                                        (60, 83), (0, 84), (0, 92))],
+                         [0x227755, 0x227755, 0x227755, 0x3467AA, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF])
+
+    def test_css_math_applies_to_grid_flex_and_inherited_dimensions(self):
+        image = self.render('''<style>body{margin:0}
+main{display:grid;width:320px;grid-template-columns:calc(25% + 10px) minmax(calc(20px + 5%), 1fr);
+     column-gap:min(2vw, 10px)}
+main > div {height:max(15px, 20px);background:#227755} main > .two {background:#3467aa}
+section {display:flex;width:300px;gap:calc(5px * 2);font-size:20px}
+section > div {flex:0 0 calc(40% - 10px); width:calc(3em + 20px); height:20px; background:#edf2f7}
+section article {width:inherit; font-size:10px; height:20px; background:#aa5522}
+</style><main><div></div><div class="two"></div></main>
+<section><div><article></article></div><div></div></section>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((89, 10), (90, 10), (99, 10), (100, 10), (319, 10),
+                                                        (79, 25), (80, 25), (110, 25), (120, 25), (229, 25), (230, 25))],
+                         [0x227755, 0xFFFFFF, 0xFFFFFF, 0x3467AA, 0x3467AA,
+                          0xAA5522, 0xEDF2F7, 0xFFFFFF, 0xEDF2F7, 0xEDF2F7, 0xFFFFFF])
+
+    def test_css_math_handles_indefinite_percentages_and_font_shorthand(self):
+        markup = '<main><div><article></article></div><div></div></main><p>Font math</p>'
+        source = '<style>body{margin:0}main{display:flex;flex-flow:column;gap:calc(10px + 5%)}' \
+                 'main > div{height:10px;background:#3467aa}article{height:clamp(10px,3vh,20px);background:#227755}' \
+                 'p{margin:0;font:700 calc(8px + 8px)/max(1.25,1) sans-serif}</style>'
+        expected = '<style>body{margin:0}main{display:flex;flex-flow:column;gap:10px}' \
+                   'main > div{height:10px;background:#3467aa}article{height:14px;background:#227755}' \
+                   'p{margin:0;font:700 16px/1.25 sans-serif}</style>'
+        self.assertTrue(self.render(source + markup).pixels == self.render(expected + markup).pixels)
+
+    def test_css_math_accepts_open_clamp_bounds_and_viewport_extremes(self):
+        source = '''<style>body{margin:0}
+article {width:clamp(none, 30vmin, 200px); height:clamp(8px, 2vmax, none); background:#3467aa}
+section {width:clamp(none,calc(20vmax - 30vmin),none); height:5vmin; background:#227755}
+</style><article></article><section></section>'''
+        expected = '''<style>body{margin:0}
+article {width:144px; height:13px; background:#3467aa}
+section {width:0; height:24px; background:#227755}
+</style><article></article><section></section>'''
+        self.assertTrue(self.render(source).pixels == self.render(expected).pixels)
 
     def test_implicit_document_elements_apply_body_and_child_styles(self):
         style = "<style>body {margin:0; background:#dde7ec} html > body > p {margin:0; background:#a67c43}</style>"
@@ -267,6 +707,67 @@ img {display:block; width:120px; height:60px; background:#e8edf2}
         self.assertEqual([image.rgb(x, y) for x, y in ((174, 94), (179, 94), (190, 94), (174, 127), (190, 127))],
                          [0x8B4F98, 0xFFFFFF, 0x8B4F98, 0x8B4F98, 0xFFFFFF])
 
+    def test_grid_row_tracks_size_items_and_reserve_empty_rows(self):
+        image = self.render('''<style>body{margin:0}
+main,section{display:grid;grid-template-columns:50px 50px;row-gap:4px}
+main{height:100px;--row:calc(10px + 10%);grid-template-rows:var(--row) 30px;grid-auto-rows:10px}
+main>div{background:#a83344} main span{display:block;height:50%;background:#349f84}
+main>div:nth-child(n+3){background:#297db9}
+section{grid-template-rows:repeat(2, 10px);background:#edf2f7}
+section div{background:#8b4f98} footer{height:5px;background:#a83344}
+</style><main><div><span></span></div><div></div><div></div><div></div><div></div></main>
+<section><div></div></section><footer></footer>''')
+        self.assertEqual([image.rgb(5, y) for y in (0, 9, 10, 19, 20, 23, 24, 53, 54, 57, 58, 67, 68)],
+                         [0x349F84, 0x349F84, 0xA83344, 0xA83344, 0xFFFFFF, 0xFFFFFF,
+                          0x297DB9, 0x297DB9, 0xFFFFFF, 0xFFFFFF, 0x297DB9, 0x297DB9, 0xFFFFFF])
+        self.assertEqual([image.rgb(5, y) for y in (100, 109, 110, 114, 123, 124, 129)],
+                         [0x8B4F98, 0x8B4F98, 0xEDF2F7, 0xEDF2F7, 0xEDF2F7, 0xA83344, 0xFFFFFF])
+
+    def test_grid_row_gap_uses_definite_height_even_for_narrow_columns(self):
+        image = self.render('''<style>body{margin:0}
+main{display:grid;width:20px;height:100px;grid-template-rows:repeat(2, 10px);row-gap:50%}
+main div{background:#297db9}
+</style><main><div></div><div></div></main>''')
+        self.assertEqual([image.rgb(5, y) for y in (9, 10, 59, 60, 69, 70)],
+                         [0x297DB9, 0xFFFFFF, 0xFFFFFF, 0x297DB9, 0x297DB9, 0xFFFFFF])
+
+    def test_grid_fixed_row_does_not_grow_when_a_child_overflows(self):
+        image = self.render('''<style>body{margin:0}
+main{display:grid;width:70px;grid-template-rows:50% 15px;grid-auto-rows:12px;row-gap:4px}
+span{display:block;height:16px;background:#349f84}
+.overflow{height:50px;background:#a83344} .last{background:#297db9}
+footer{width:70px;height:6px;background:#8b4f98}
+</style><main><div><span></span></div><div class="overflow"></div><div class="last"></div></main><footer></footer>''')
+        self.assertEqual([image.rgb(5, y) for y in (15, 16, 19, 20, 38, 39, 50, 51, 56, 57, 69, 70)],
+                         [0x349F84, 0xFFFFFF, 0xFFFFFF, 0xA83344, 0xA83344, 0x297DB9,
+                          0x297DB9, 0x8B4F98, 0x8B4F98, 0xA83344, 0xA83344, 0xFFFFFF])
+
+    def test_grid_repeat_accepts_track_lists_and_preserves_prior_valid_values(self):
+        image = self.render('''<style>body{margin:0}
+section{display:grid;grid-template-columns:5px repeat(2, 10px/* column */20px) 5px;
+        grid-template-rows:repeat(2, 6px /* row */ 10px) 4px;grid-template-rows:repeat(5, 6px 10px);
+        gap:1px 2px;background:#eeeeee;width:85px}
+section div{background:#349f84}footer{height:4px;background:#297db9}
+@supports (grid-template-rows: repeat(2, 6px 10px) 4px) {section div:nth-child(2){background:#a83344}}
+</style><section>&#32;<div></div><div></div><div></div><div></div><div></div><div></div><div></div></section><footer></footer>''')
+        self.assertEqual([image.rgb(x, 2) for x in (4, 5, 7, 16, 17, 19, 38, 39, 41, 72, 73, 75, 79, 80)],
+                         [0x349F84, 0xEEEEEE, 0xA83344, 0xA83344, 0xEEEEEE, 0x349F84, 0x349F84,
+                          0xEEEEEE, 0x349F84, 0x349F84, 0xEEEEEE, 0x349F84, 0x349F84, 0xEEEEEE])
+        self.assertEqual([image.rgb(4, y) for y in (5, 6, 7, 16, 17, 39, 40, 43, 44)],
+                         [0x349F84, 0xEEEEEE, 0x349F84, 0x349F84, 0xEEEEEE, 0xEEEEEE, 0x297DB9, 0x297DB9, 0xFFFFFF])
+
+    def test_grid_row_alignment_resolves_margins_against_column_width(self):
+        image = self.render('''<style>body{margin:0}
+main{display:grid;grid-template-columns:100px 100px;grid-template-rows:60px}
+main div{width:20px;margin-bottom:20%;background:red}
+main span{display:block;height:100%;background:green}
+main .end{height:10px;align-self:end;background:blue}
+</style><main><div><span></span></div><div class="end"></div></main>''')
+        self.assertEqual([image.rgb(5, y) for y in (0, 39, 40, 55)],
+                         [0x008000, 0x008000, 0xFFFFFF, 0xFFFFFF])
+        self.assertEqual([image.rgb(105, y) for y in (29, 30, 39, 40)],
+                         [0xFFFFFF, 0x0000FF, 0x0000FF, 0xFFFFFF])
+
     def test_flex_wrap_justifies_each_line_and_aligns_items(self):
         image = self.render('''<style>body {margin:0}
 main {display:flex; width:260px; flex-wrap:wrap; gap:12px 8px; justify-content:space-between; align-items:center; background:#edf2f7}
@@ -290,6 +791,203 @@ main .end {align-self:flex-end; background:#a64562}
 </style><main><div></div><div class="end"></div></main>''')
         self.assertEqual([image.rgb(x, y) for x, y in ((55, 49), (55, 50), (105, 99), (105, 100))],
                          [0xFFFFFF, 0x347A86, 0xFFFFFF, 0xA64562])
+
+    def test_flex_column_grows_items_and_aligns_nested_content(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-direction:column; width:200px; height:160px; gap:10px 30px; align-items:center; background:#f2f3f4}
+.first {width:60px; height:20px; background:#bb3344}
+.fill {display:flex; flex-direction:column; justify-content:flex-end; width:40px;
+       flex:1 1 30px; align-self:flex-end; background:#488059}
+.fill > div {height:20px; background:#236ab0}
+.last {width:80px; height:20px; background:#aa4499}
+</style><main><div class="first"></div><section class="fill"><div></div></section><div class="last"></div></main>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((69, 10), (70, 10), (180, 29), (180, 30),
+                                                        (180, 109), (180, 110), (180, 130), (60, 140))],
+                         [0xF2F3F4, 0xBB3344, 0xF2F3F4, 0x488059, 0x488059, 0x236AB0, 0xF2F3F4, 0xAA4499])
+
+    def test_flex_flow_reverses_rows_and_distributes_wrapped_lines(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:row-reverse wrap-reverse; align-content:space-between; align-items:flex-start;
+      width:220px; height:120px; gap:10px; background:#edf2f7}
+main > div {flex:0 0 90px; height:20px; background:#bb3344}
+main .tall {height:40px; background:#5588cc}
+main .last {background:#228855}
+</style><main><div></div><div class="tall"></div><div class="last"></div></main>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((129, 5), (130, 5), (130, 20), (50, 79),
+                                                        (50, 80), (139, 99), (139, 100), (219, 119))],
+                         [0xEDF2F7, 0x228855, 0xEDF2F7, 0xEDF2F7, 0x5588CC, 0xEDF2F7, 0xBB3344, 0xBB3344])
+
+    def test_flex_column_auto_height_keeps_flex_shorthand_content(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:column-reverse; width:120px; gap:5px}
+section {display:flex; flex-direction:column; flex:1; background:#bb3344}
+section > div {flex:1; line-height:22px}
+aside {height:20px; background:#5588cc}
+</style><main><section><div>Text</div></section><aside></aside></main>''')
+        self.assertEqual([image.rgb(110, y) for y in (0, 19, 20, 25, 46, 47)],
+                         [0x5588CC, 0x5588CC, 0xFFFFFF, 0xBB3344, 0xBB3344, 0xFFFFFF])
+
+    def test_nested_reversed_column_keeps_its_natural_height(self):
+        image = self.render('''<style>body {margin:0}
+main, section {display:flex; flex-flow:column; width:120px}
+section {flex-flow:column-reverse; gap:4px}
+section div {line-height:20px; background:#bb3344}
+section .last {background:#5588cc}
+footer {height:10px; background:#228855}
+</style><main><section><div>First</div><div class="last">Second</div></section><footer></footer></main>''')
+        self.assertEqual([image.rgb(110, y) for y in (0, 19, 20, 23, 24, 43, 44, 53, 54)],
+                         [0x5588CC, 0x5588CC, 0xFFFFFF, 0xFFFFFF, 0xBB3344, 0xBB3344, 0x228855, 0x228855, 0xFFFFFF])
+
+    def test_measuring_an_auto_column_does_not_make_height_definite(self):
+        image = self.render('''<style>body {margin:0}
+main, section {display:flex; flex-flow:column; width:120px}
+section div {flex:1; line-height:20px; background:#bb3344}
+section .last {background:#5588cc}
+</style><main><section><div>First<br>Next line</div><div class="last">Second</div></section></main>''')
+        self.assertEqual([image.rgb(110, y) for y in (0, 39, 40, 59, 60)],
+                         [0xBB3344, 0xBB3344, 0x5588CC, 0x5588CC, 0xFFFFFF])
+
+    def test_nested_column_min_height_does_not_replace_its_content_height(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:column; width:120px; height:300px}
+section {display:flex; flex-flow:column; min-height:100px; background:#edf2f7}
+.growing {flex-grow:1} .content {height:160px; background:#bb3344}
+.inner-end {height:20px; background:#5588cc}
+footer {height:15px; background:#228855}
+</style><main><article><section><div class="growing"><div class="content"></div></div>
+<div class="inner-end"></div></section></article><footer></footer></main>''')
+        self.assertEqual([image.rgb(90, y) for y in (100, 159, 160, 179, 180, 194, 195)],
+                         [0xBB3344, 0xBB3344, 0x5588CC, 0x5588CC, 0x228855, 0x228855, 0xFFFFFF])
+
+    def test_deep_auto_height_flex_layout_preserves_text(self):
+        styles = '<style>body{margin:0}section{display:flex;flex-flow:column}p{margin:0;line-height:18px}</style>'
+        text = ''.join(f'<p>Description {i}: A line of text that needs measuring and may wrap.</p>' for i in range(720))
+        base = self.render(styles + text)
+        deep = self.render(styles + '<section>' * 96 + text + '</section>' * 96)
+        self.assertEqual(deep.pixels, base.pixels)
+
+    def test_column_shrink_uses_the_intrinsic_height_before_max_height(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:column; height:110px; width:100px}
+section {min-height:0; background:#5588cc}
+section.limit {max-height:50px; background:#bb3344}
+section > div {height:100px}
+</style><main><section class="limit"><div></div></section><section><div></div></section></main>''')
+        self.assertEqual([image.rgb(95, y) for y in (0, 49, 50, 109, 110)],
+                         [0xBB3344, 0xBB3344, 0x5588CC, 0x5588CC, 0xFFFFFF])
+
+    def test_flex_overflow_does_not_move_the_following_element(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:column; width:100px}
+section {display:flex; flex-flow:column; height:60px}
+section > div {flex:none; height:40px; background:#bb3344}
+footer {height:10px; width:50px; background:#228855}
+</style><main><article><section><div></div><div></div></section></article><footer></footer></main>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((25, 59), (25, 60), (25, 69), (25, 70), (75, 79), (75, 80))],
+                         [0xBB3344, 0x228855, 0x228855, 0xBB3344, 0xBB3344, 0xFFFFFF])
+
+    def test_reversed_column_can_overflow_above_the_viewport(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:column-reverse; height:30px; width:60px}
+main > div {flex:none; height:20px; background:#bb3344}
+main .second {background:#5588cc}
+footer {height:10px; background:#228855}
+</style><main><div></div><div class="second"></div><div></div></main><footer></footer>''')
+        self.assertEqual([image.rgb(50, y) for y in (0, 9, 10, 29, 30, 39, 40)],
+                         [0x5588CC, 0x5588CC, 0xBB3344, 0xBB3344, 0x228855, 0x228855, 0xFFFFFF])
+
+    def test_reverse_wrapping_overflows_from_the_definite_cross_end(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:row wrap-reverse; height:30px; width:60px}
+main > div {flex:none; width:50px; height:20px; background:#bb3344}
+main .second {background:#5588cc}
+footer {height:10px; background:#228855}
+</style><main><div></div><div class="second"></div><div></div></main><footer></footer>''')
+        self.assertEqual([image.rgb(45, y) for y in (0, 9, 10, 29, 30, 39, 40)],
+                         [0x5588CC, 0x5588CC, 0xBB3344, 0xBB3344, 0x228855, 0x228855, 0xFFFFFF])
+
+    def test_flex_redistributes_size_limits_and_uses_auto_margins(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; width:200px; height:20px}
+main > div {flex:1; background:#5588cc}
+main .first {max-width:60px; background:#bb3344}
+section {display:flex; flex-flow:column; width:120px; height:100px; gap:5px; background:#edf2f7}
+section > div {height:20px; width:40px; background:#228855}
+section .last {margin-top:auto; margin-left:auto; background:#bb3344}
+</style><main><div class="first"></div><div></div></main><section><div></div><div class="last"></div></section>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((59, 5), (60, 5), (199, 5), (200, 5),
+                                                        (25, 35), (81, 99), (79, 100), (80, 100))],
+                         [0xBB3344, 0x5588CC, 0x5588CC, 0xFFFFFF, 0x228855, 0xEDF2F7, 0xEDF2F7, 0xBB3344])
+
+    def test_flex_column_wrap_resolves_percent_basis_and_height_limits(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:wrap column; width:200px; height:90px; max-height:70px;
+      gap:10px 20px; align-content:stretch; background:#edf2f7}
+main > div {flex:0 0 50%; background:#bb3344}
+main > div.next {background:#5588cc}
+section {display:flex; flex-direction:column; width:100px; height:100px; gap:10px}
+section > div {flex:1 1 80px; background:#228855}
+section .first {min-height:65px; background:#bb3344}
+</style><main><div></div><div class="next"></div></main><section><div class="first"></div><div></div></section>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((89, 34), (90, 34), (109, 34), (110, 34),
+                                                        (110, 35), (110, 69), (0, 134), (0, 135), (0, 145), (0, 169))],
+                         [0xBB3344, 0xEDF2F7, 0xEDF2F7, 0x5588CC, 0xEDF2F7, 0xEDF2F7,
+                          0xBB3344, 0xFFFFFF, 0x228855, 0x228855])
+
+    def test_definite_flex_row_stretches_the_layout_inside_nested_items(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; width:200px; height:120px}
+section {display:flex; flex-flow:column; justify-content:space-between; flex:1; background:#edf2f7}
+section > div {height:20px; background:#228855}
+</style><main><section><div></div><div></div></section></main>''')
+        self.assertEqual([image.rgb(100, y) for y in (0, 19, 20, 99, 100, 119, 120)],
+                         [0x228855, 0x228855, 0xEDF2F7, 0xEDF2F7, 0x228855, 0x228855, 0xFFFFFF])
+
+    def test_flex_row_stretch_respects_a_percentage_max_height(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; width:100px; height:100px; background:#edf2f7}
+section {flex:1; max-height:50%; background:#5588cc}
+</style><main><section></section></main>''')
+        self.assertEqual([image.rgb(50, y) for y in (0, 49, 50, 99, 100)],
+                         [0x5588CC, 0x5588CC, 0xEDF2F7, 0xEDF2F7, 0xFFFFFF])
+
+    def test_wrapped_flex_rows_lay_out_stretched_nested_items_at_final_height(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-wrap:wrap; width:100px; height:100px}
+section {display:flex; flex-flow:column; justify-content:space-between;
+         flex:0 0 100px; background:#edf2f7}
+section > div {height:10px; background:#228855}
+section .last {background:#5588cc}
+</style><main><section><div></div><div class="last"></div></section>
+<section><div></div><div class="last"></div></section></main>''')
+        self.assertEqual([image.rgb(50, y) for y in (0, 9, 10, 39, 40, 49, 50, 59, 60, 89, 90, 99, 100)],
+                         [0x228855, 0x228855, 0xEDF2F7, 0xEDF2F7, 0x5588CC, 0x5588CC,
+                          0x228855, 0x228855, 0xEDF2F7, 0xEDF2F7, 0x5588CC, 0x5588CC, 0xFFFFFF])
+
+    def test_nonshrinking_image_keeps_its_preferred_width_in_a_row(self):
+        (self.site / "image.png").write_bytes(square_png())
+        image = self.render('''<style>body {margin:0}section {display:flex; width:100px}
+section .fixed {flex:none}</style><section><img class="fixed" src="image.png" width="180" height="40"></section>
+<section><img src="image.png" width="180" height="40"></section>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((99, 10), (100, 10), (179, 10), (180, 10),
+                                                        (99, 50), (100, 50))],
+                         [0x0898B0, 0x0898B0, 0x0898B0, 0xFFFFFF, 0x0898B0, 0xFFFFFF])
+
+    def test_max_height_constrains_image_pixels_for_explicit_and_natural_heights(self):
+        (self.site / "image.png").write_bytes(square_png())
+        image = self.render('''<style>body {margin:0}
+main {display:flex; gap:10px} img {width:100px; max-height:30px} .explicit {height:100px}
+</style><main><img class="explicit" src="image.png"><img src="image.png"></main>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((50, 29), (50, 30), (50, 70),
+                                                        (160, 29), (160, 30), (160, 70))],
+                         [0x0898B0, 0xFFFFFF, 0xFFFFFF, 0x0898B0, 0xFFFFFF, 0xFFFFFF])
+
+    def test_video_keeps_its_html_width_inside_a_flex_column(self):
+        image = self.render('''<style>body {margin:0}
+main {display:flex; flex-flow:column; width:180px; background:#edf2f7}
+video {background:#5588cc}
+</style><main><video width="80" height="40"></video></main>''')
+        self.assertEqual([image.rgb(x, 2) for x in (78, 79, 80)], [0x5588CC, 0x5588CC, 0xEDF2F7])
 
     def test_raster_formats_and_grid_row_stretch(self):
         (self.site / "mark.jpg").write_bytes(JPEG)
@@ -320,10 +1018,10 @@ img {{ display:{display}; width:40px; height:auto }}</style>
 
     def test_reflow_recascades_media_and_preserves_link_targets(self):
         (self.site / "responsive.css").write_text('''
-body { margin:0; }
-main { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-main > a { padding:10px; background:#840020; }
-@media (max-width:480px) { main { grid-template-columns:1fr; } main > a { background:#005580; } }
+body { margin:0; --card:#840020; }
+main { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:52px; gap:12px; }
+main > a { padding:10px; background:var(--card); }
+@media (max-width:480px) { main { grid-template-columns:1fr; grid-template-rows:48px 64px; --card:#005580; } }
 ''', encoding="utf-8")
         page = self.site / "responsive.html"
         page.write_text('''<link rel="stylesheet" href="responsive.css"><body>
@@ -368,9 +1066,9 @@ main > a { padding:10px; background:#840020; }
                         "/page": ("text/html", b'<link rel="stylesheet" href="/go"><link rel="stylesheet" href="/style.css"><body>'
                                   + b'<img src="/mark.png" width="24" height="24">' * 20 + b'</body>'),
                         "/policy": ("text/html", b'<link rel="stylesheet" href="/style.css">'
-                                    b'<style>body {background:red}</style>'
-                                    b'<body style="background: blue"><img src="/blocked.png"></body>'),
-                        "/style.css": ("text/css; charset=utf-8", b"body {margin:0; background:#aa8033}"),
+                                    b'<style>body {--paper:red}</style>'
+                                    b'<body style="--paper: blue"><img src="/blocked.png"></body>'),
+                        "/style.css": ("text/css; charset=utf-8", b"body {margin:0; --paper:#aa8033; background:var(--paper)}"),
                         "/mark.png": ("image/png", square_png()),
                     }
                     mime, data = resources[self.path]

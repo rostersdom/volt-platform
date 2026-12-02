@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Test the diagnostic WPT inventory and result classification without a browser."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from css_wpt import pinned_tree
+from css_wpt_manifest import Case, classify, compare, read_cases, resource_status
+
+
+class CssWptManifest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+
+    def test_pinned_manifest_includes_variants_and_rejects_partial_input(self):
+        css = {"testharness": {"one": {"a.html": ["hash", [None, {}], ["css/one/a.html?case=2", {}]]}},
+               "reftest": {"two": {"b.html": ["hash", [None, [["/css/two/ref.html", "=="]], {}]]}}}
+        expected = sha256(json.dumps(css, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        data = {"version": 9, "url_base": "/", "items": {kind: {"css": tree} for kind, tree in css.items()}}
+        data["items"]["support"] = {"css": {"support": {"asset.png": ["hash"]}}}
+        manifest = self.root / "MANIFEST.json"
+        manifest.write_text(json.dumps(data))
+        with patch("css_wpt_manifest.CSS_MANIFEST_SHA256", expected):
+            cases = read_cases(manifest)
+            self.assertEqual([case.url for case in cases], ["/css/two/b.html", "/css/one/a.html", "/css/one/a.html?case=2"])
+            self.assertEqual(cases[0].references, (("/css/two/ref.html", "=="),))
+            del data["items"]["testharness"]
+            manifest.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "full pinned revision"):
+                read_cases(manifest)
+
+    def test_unavailable_modes_are_not_reported_as_matches(self):
+        html = self.root / "test.html"
+        for markup in ('<script src="test.js"></script>', '<html class="reftest-wait">', '<div onload="run()">'):
+            html.write_text(markup)
+            self.assertEqual(resource_status(self.root, "/test.html")[0], "NOTRUN")
+        html.write_text('<link rel="match" href="another.html"><div>example</div>')
+        self.assertEqual(resource_status(self.root, "/test.html", reference=True)[0], "NOTRUN")
+        case = Case("reftest", "test.html", "/test.html", (("/missing.html", "=="),), {})
+        self.assertEqual(classify(case, lambda url, ref: resource_status(self.root, url, reference=ref))[0], "ERROR")
+        self.assertEqual(classify(Case("testharness", "test.html", "/test.html", (), {}), None)[0], "NOTRUN")
+
+    def test_pinned_tree_ignores_edited_files_and_untracked_sidecars(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, text=True, stderr=subprocess.PIPE)
+
+        git("init", "--quiet")
+        html = self.root / "test.html"
+        html.write_text("<!doctype html><p>from the commit")
+        git("add", "test.html")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Add pinned fixture")
+        revision = git("rev-parse", "HEAD").strip()
+        html.write_text("<script>throw new Error()</script>")
+        (self.root / "test.html.headers").write_text("X-Override: untracked\n")
+        with patch("css_wpt.REVISION", revision), pinned_tree(self.root) as tree:
+            self.assertEqual((tree / "test.html").read_text(), "<!doctype html><p>from the commit")
+            self.assertEqual(resource_status(tree, "/test.html"), ("", ""))
+            self.assertFalse((tree / "test.html.headers").exists())
+        with patch("css_wpt.REVISION", "0" * 40), self.assertRaisesRegex(ValueError, "WPT checkout"):
+            with pinned_tree(self.root):
+                self.fail("an unpinned checkout was accepted")
+
+    def test_match_alternatives_and_mismatch_references_all_count(self):
+        case = Case("reftest", "a.html", "/a.html", (("/b", "=="), ("/c", "=="), ("/d", "!=")), {})
+        frames = {"/a.html": (None, b"a", ""), "/b": (None, b"b", ""),
+                  "/c": (None, b"a", ""), "/d": (None, b"d", "")}
+        self.assertEqual(compare(case, frames)[0], "MATCH")
+        frames["/d"] = (None, b"a", "")
+        self.assertEqual(compare(case, frames)[0], "FAIL")
+        frames["/d"] = (None, None, "render failed")
+        self.assertEqual(compare(case, frames)[0], "ERROR")
+
+
+if __name__ == "__main__":
+    unittest.main()

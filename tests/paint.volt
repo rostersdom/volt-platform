@@ -140,8 +140,8 @@ fn main() -> i64:
     flow_text[0] = 'A'
     flow_text[1] = 'B'
     let flow_fragments: [2]CssFlowFragment
-    flow_fragments[0] = CssFlowFragment(2, 0, 1, 0, 0, 0xffffff, 0, 0, 5, 12, 0, 0, 0)
-    flow_fragments[1] = CssFlowFragment(2, 1, 1, 6, 0, 0xffffff, 0, 0, 5, 12, 0, 0, 0)
+    flow_fragments[0] = CssFlowFragment(2, 0, 1, 0, 0, 0xffffff, 0, 0, 5, 12, 0, 0, 0, 0, 0)
+    flow_fragments[1] = CssFlowFragment(2, 1, 1, 6, 0, 0xffffff, 0, 0, 5, 12, 0, 0, 0, 0, 0)
     boxes[1] = CssLayoutBox(0, 0, 8, 12, true)
     boxes[2] = CssLayoutBox(0, 0, 8, 12, false)
     let flow: PaintFlowContext = PaintFlowContext(&flow_fragments[0], 2, &flow_text[0], 2)
@@ -292,7 +292,7 @@ fn main() -> i64:
         scroll_boxes[1] = CssLayoutBox(0, 0, 8, 12, false)
         scroll_boxes[2] = CssLayoutBox(1, 8, 5, 16, false)
         let scroll_fragments: [1]CssFlowFragment
-        scroll_fragments[0] = CssFlowFragment(2, 0, 1, 1, 8, 0xff00ff, 1, 8, 5, 16, 0, 0, 0)
+        scroll_fragments[0] = CssFlowFragment(2, 0, 1, 1, 8, 0xff00ff, 1, 8, 5, 16, 0, 0, 0, 0, 0)
         let scroll_text: [1]char
         scroll_text[0] = 'X'
         let scroll_flow: PaintFlowContext = PaintFlowContext(&scroll_fragments[0], 1, &scroll_text[0], 1)

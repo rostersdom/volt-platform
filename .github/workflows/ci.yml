@@ -140,3 +140,12 @@ jobs:
           python3 tests/run_all.py --group browser
           --require-test browser_navigation.BrowserLocalViewer.test_http_url_renders_fragmented_loopback_response
           --require-test browser_visual.BrowserVisual.test_linked_cascade_grid_media_and_png
+          --require-test browser_visual.BrowserVisual.test_has_matches_relative_selectors_without_leaving_its_anchor
+          --require-test browser_visual.BrowserVisual.test_nth_child_filters_siblings_and_uses_the_list_specificity
+          --require-test browser_visual.BrowserVisual.test_media_ranges_use_both_viewport_axes
+          --require-test browser_visual.BrowserVisual.test_selector_lists_reject_invalid_arms_and_ignore_comment_tokens
+
+      - name: Run native CSS pixel and hit regressions
+        run: >
+          python3 tests/run.py browser_css_animation browser_css_transition
+          browser_position browser_stacking browser_tabs browser_transform css_layers

@@ -56,6 +56,7 @@ CORE_SUITES = (
     "run",
     "regressions",
     "test_run_all",
+    "test_css_wpt_manifest",
     # Linux x86-64 System V ABI fixtures; skips cleanly without `cc`.
     "abi_integration",
     # vstd suites: Linux x86-64 syscalls/pthreads only, no display, no SDL.

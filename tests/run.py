@@ -17,8 +17,9 @@ TEST_TIMEOUT = 10
 # browser_controller or sdl). On a headless runner without the SDL2
 # development package they cannot build, so they are skipped up front
 # instead of failing the core group (see tests/run_all.py groups).
-SDL_TESTS = {"browser_controller_import", "browser_hit_test", "browser_links",
-             "browser_navigation_state", "browser_scroll", "browser_tabs"}
+SDL_TESTS = {"browser_controller_import", "browser_css_animation", "browser_css_transition", "browser_hit_test", "browser_links",
+             "browser_navigation_state", "browser_position", "browser_scroll", "browser_stacking", "browser_tabs",
+             "browser_transform", "css_layers"}
 
 def sdl2_available():
     pkg_config = shutil.which("pkg-config")

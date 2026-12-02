@@ -241,7 +241,7 @@ fn main() -> i64:
         panic("css tree fixture")
     let descendant_rule: i64 = 0
     unsafe: descendant_rule = css_parse("section p.target { color: red; }", &buffers)
-    let context: CssMatchContext = CssMatchContext("section p.target { color: red; }", &selectors[0], tree_html, &tree_nodes[0], &tree_attributes[0], tree_count, 3)
+    let context: CssMatchContext = CssMatchContext("section p.target { color: red; }", &selectors[0], tree_html, &tree_nodes[0], &tree_attributes[0], tree_count, 3, 0 as ptr<CssSiblingOrder>)
     let descendant_match: bool = false
     unsafe: descendant_match = css_selector_matches_tree(&context)
     if descendant_rule != 1 or not descendant_match:

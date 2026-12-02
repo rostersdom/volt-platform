@@ -191,11 +191,27 @@ unsafe fn web_simple_color(source: string, decl: ptr<CssDeclaration>) -> i64:
     return ((rgb[0] as i64 / 257) << 16) | ((rgb[1] as i64 / 257) << 8) | (rgb[2] as i64 / 257)
 
 unsafe fn web_component_end(p: ptr<char>, i: i64, end: i64) -> i64:
+    return web_component_scan(p, i, end, false)
+
+unsafe fn web_component_scan(p: ptr<char>, i: i64, end: i64, stop_at_comment: bool) -> i64:
     let depth: i64 = 0
+    let quote: char = '\0'
     while i < end:
-        if depth == 0 and css_space(p[i]): break
-        if p[i] == '(': depth += 1
-        elif p[i] == ')' and depth > 0: depth -= 1
+        let c: char = p[i]
+        if c == '\\':
+            i = min(end, i + 2)
+            continue
+        if quote != '\0':
+            if c == quote: quote = '\0'
+        elif c == '\'' or c == '"': quote = c
+        else:
+            if depth == 0 and css_space(c): break
+            if depth == 0 and stop_at_comment and c == '/' and i + 1 < end and p[i + 1] == '*': break
+            let comment: i64 = css_skip_comment(p, &i, end)
+            if comment < 0: return end
+            if comment > 0: continue
+            if c == '(': depth += 1
+            elif c == ')' and depth > 0: depth -= 1
         i += 1
     return i
 

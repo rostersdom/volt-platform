@@ -30,21 +30,22 @@ unsafe fn browser_shadow_blur(input: ptr<u8>, output: ptr<u8>, grid: WebBlurGrid
             pixel += 1
         line += 1
 
-unsafe fn browser_shadow_mask(cr: ptr<char>, base: BrowserRect, radius: i64, blur: i64, view: BrowserRect, budget: ptr<i64>):
+unsafe fn browser_shadow_mask(cr: ptr<char>, base: BrowserRect, radius: i64, blur: i64, clip: BrowserRect, budget: ptr<i64>):
     let extent: i64 = blur * 3 / 2 + 12
-    let left: i64 = max(0 - extent, base.x - extent)
-    let top: i64 = max(0 - extent, base.y - extent)
-    let right: i64 = min(view.w + extent, base.x + base.w + extent)
-    let bottom: i64 = min(view.h + extent, base.y + base.h + extent)
+    let left: i64 = max(clip.x - extent, base.x - extent)
+    let top: i64 = max(clip.y - extent, base.y - extent)
+    let right: i64 = min(clip.x + clip.w + extent, base.x + base.w + extent)
+    let bottom: i64 = min(clip.y + clip.h + extent, base.y + base.h + extent)
+    if right <= left or bottom <= top: return
     let factor: i64 = max(1, blur / 8)
     let w: i64 = (right - left + factor - 1) / factor
     let h: i64 = (bottom - top + factor - 1) / factor
-    while w * h > 98304:
+    while h > 98304 / w:
         factor *= 2
         w = (right - left + factor - 1) / factor
         h = (bottom - top + factor - 1) / factor
     # shortcut: skip excessive shadow masks until the painter has a persistent image cache.
-    if w <= 0 or h <= 0 or w * h > budget[0]: return
+    if w * h > budget[0]: return
     budget[0] -= w * h
     let surface: ptr<char> = cairo_image_surface_create(CAIRO_A8, w as i32, h as i32)
     defer cairo_surface_destroy(surface)
@@ -76,7 +77,7 @@ unsafe fn browser_shadow_mask(cr: ptr<char>, base: BrowserRect, radius: i64, blu
     cairo_mask_surface(cr, surface, 0.0, 0.0)
     cairo_restore(cr)
 
-unsafe fn browser_shadow(cr: ptr<char>, style: ptr<BrowserStyle>, rect: BrowserRect, radius: i64, view: BrowserRect, budget: ptr<i64>):
+unsafe fn browser_shadow(cr: ptr<char>, style: ptr<BrowserStyle>, rect: BrowserRect, radius: i64, clip: BrowserRect, budget: ptr<i64>):
     if style.shadow[0] == 0: return
     let color: i64 = style.shadow[0] - 1
     if style.shadow[0] == -1: color = style.color
@@ -85,16 +86,16 @@ unsafe fn browser_shadow(cr: ptr<char>, style: ptr<BrowserStyle>, rect: BrowserR
     let base: BrowserRect = BrowserRect(rect.x + style.shadow[1] - spread, rect.y + style.shadow[2] - spread, rect.w + spread * 2, rect.h + spread * 2)
     let blur: i64 = style.shadow[3]
     let extent: i64 = blur * 3 / 2 + 12
-    if base.w <= 0 or base.h <= 0 or base.y - extent >= view.h or base.y + base.h + extent <= 0 or base.x - extent >= view.w or base.x + base.w + extent <= 0: return
+    if base.w <= 0 or base.h <= 0 or base.y - extent >= clip.y + clip.h or base.y + base.h + extent <= clip.y or base.x - extent >= clip.x + clip.w or base.x + base.w + extent <= clip.x: return
     cairo_save(cr)
     defer cairo_restore(cr)
     # Outer shadows never show through the element itself.
     cairo_set_fill_rule(cr, CAIRO_FILL_EVEN_ODD)
-    cairo_rectangle(cr, 0.0, 0.0, view.w as f64, view.h as f64)
+    cairo_rectangle(cr, clip.x as f64, clip.y as f64, clip.w as f64, clip.h as f64)
     browser_box_path(cr, rect, radius)
     cairo_clip(cr)
     web_color_source(cr, color)
     if blur == 0:
         browser_box_path(cr, base, max(0, radius + spread))
         cairo_fill(cr)
-    else: browser_shadow_mask(cr, base, max(0, radius + spread), blur, view, budget)
+    else: browser_shadow_mask(cr, base, max(0, radius + spread), blur, clip, budget)

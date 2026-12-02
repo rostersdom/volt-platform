@@ -2,6 +2,11 @@ use browser_graphics
 use browser_engine
 use browser_shadows
 use utf8
+use http
+use math
+
+const WEB_ANIMATION_LIVE: i64 = -2
+const WEB_ANIMATION_NO_TRANSITION: i64 = -1
 
 unsafe fn browser_draw_text_run(cr: ptr<char>, layout: ptr<char>, text: ptr<char>, length: i64, fragment: ptr<CssFlowFragment>, view: BrowserRect):
     let x: i64 = fragment.x
@@ -34,12 +39,101 @@ unsafe fn browser_draw_text_run(cr: ptr<char>, layout: ptr<char>, text: ptr<char
     pango_cairo_show_layout(cr, layout)
     cairo_restore(cr)
 
+unsafe fn browser_animation_elapsed(visual: ptr<BrowserVisual>, start: bool) -> i64:
+    if visual.animation_epoch == 0 and not start: return -1
+    let now: i64 = http_now_ms()
+    if now < 0: return -1
+    if visual.animation_epoch == 0: visual.animation_epoch = now + 1
+    return max(0, min(now - (visual.animation_epoch - 1), WEB_ANIMATION_MAX_ELAPSED))
+
+unsafe fn browser_transition_retire(visual: ptr<BrowserVisual>, elapsed: i64):
+    let effects: ptr<WebTransition> = buffer_data(&visual.transitions)
+    let kept: i64 = 0
+    for i in 0..buffer_len(&visual.transitions):
+        if elapsed < web_transition_end(effects[i]):
+            effects[kept] = effects[i]
+            kept += 1
+    visual.transitions.storage.len = kept * sizeof(WebTransition)
+
 unsafe fn browser_render_document(canvas: ptr<BrowserCanvas>, page: ptr<BrowserPage>, pane: BrowserRect, zoom: i64, offset: i64) -> i64:
+    let surface: ptr<char> = canvas.document_surface
+    if surface != (0 as ptr<char>) and (cairo_image_surface_get_width(surface) as i64 != pane.w or cairo_image_surface_get_height(surface) as i64 != pane.h):
+        cairo_surface_destroy(surface)
+        canvas.document_surface = 0 as ptr<char>
     if canvas.document_surface == (0 as ptr<char>):
         canvas.document_surface = cairo_image_surface_create(CAIRO_ARGB32, pane.w as i32, pane.h as i32)
-    return browser_draw_document(canvas.document_surface, page, BrowserRect(0, offset, pane.w / zoom, pane.h / zoom), zoom)
+    let view: BrowserRect = BrowserRect(0, offset, pane.w / zoom, pane.h / zoom)
+    if page.visual:
+        let visual: ptr<BrowserVisual> = &page.storage.visual
+        if buffer_len(&visual.sheet.keyframes) > 0 or buffer_len(&visual.transitions) > 0:
+            let elapsed: i64 = browser_animation_elapsed(visual, true)
+            if elapsed >= 0:
+                browser_transition_retire(visual, elapsed)
+                return browser_draw_document_at(canvas.document_surface, page, view, zoom, elapsed, &visual.animation_next)
+        visual.animation_next = 0
+    return browser_draw_document(canvas.document_surface, page, view, zoom)
+
+unsafe fn browser_animation_due(page: ptr<BrowserPage>) -> bool:
+    if not page.visual or page.storage.visual.animation_next == 0: return false
+    let visual: ptr<BrowserVisual> = &page.storage.visual
+    return browser_animation_elapsed(visual, false) >= visual.animation_next
+
+unsafe fn browser_animation_paint(page: ptr<BrowserPage>, elapsed: i64, next: ptr<i64>) -> ptr<WebAnimationPaint>:
+    let visual: ptr<BrowserVisual> = &page.storage.visual
+    let count: i64 = buffer_len(&visual.sheet.keyframes)
+    let transitions: i64 = buffer_len(&visual.transitions)
+    if (count == 0 and transitions == 0) or buffer_reserve(&visual.animation_paint, page.node_count) < 0: return 0 as ptr<WebAnimationPaint>
+    let paint: ptr<WebAnimationPaint> = buffer_data(&visual.animation_paint)
+    let frames: ptr<WebKeyframes> = buffer_data(&visual.sheet.keyframes)
+    let styles: ptr<BrowserStyle> = buffer_data(&visual.styles)
+    let effects: ptr<WebTransition> = buffer_data(&visual.transitions)
+    let at: i64 = 0
+    let budget: i64 = 256
+    for i in 0..page.node_count:
+        let style: ptr<BrowserStyle> = &styles[i]
+        let color: i64 = style.color
+        let background: i64 = style.background
+        if i > 0:
+            let parent: i64 = page.nodes[i].parent
+            if style.paint_color_inherited: color = paint[parent].color
+            if style.paint_background_inherited: background = paint[parent].background
+        let frame: i64 = style.animation[WEB_ANIMATION_NAME]
+        let animated: i64 = 0
+        if budget > 0 and frame > 0 and frame <= count and not page.boxes[i].hidden:
+            let keyframes: ptr<WebKeyframes> = &frames[frame - 1]
+            let ink: bool = (keyframes.properties & WEB_KEYFRAME_COLOR) != 0 and not style.paint_color_important
+            let surface: bool = (keyframes.properties & WEB_KEYFRAME_BACKGROUND) != 0 and not style.paint_background_important
+            if ink or surface:
+                # shortcut: bound per-frame interpolation until animations are indexed by visible elements.
+                budget -= 1
+                let progress: i64 = web_animation_progress(&style.animation[0], elapsed, next)
+                let timing: i64 = style.animation[WEB_ANIMATION_TIMING]
+                if progress >= 0:
+                    if ink:
+                        animated |= WEB_KEYFRAME_COLOR
+                        color = web_animation_color(keyframes, progress, timing, color, false)
+                    if surface:
+                        animated |= WEB_KEYFRAME_BACKGROUND
+                        background = web_animation_color(keyframes, progress, timing, background, true)
+        while at < transitions and effects[at].node == i:
+            let effect: WebTransition = effects[at]
+            let progress: i64 = web_transition_progress(effect, min(elapsed, WEB_ANIMATION_MAX_ELAPSED), next)
+            # A keyframe animation supplying this property masks the transition, not its timeline.
+            if progress >= 0 and (animated & (1 << effect.property)) == 0 and not page.boxes[i].hidden:
+                let value: i64 = web_animation_mix(effect.source, effect.target, progress)
+                if effect.property == 0: color = value
+                else: background = value
+            at += 1
+        paint[i] = WebAnimationPaint(color, background)
+    return paint
 
 unsafe fn browser_draw_document(surface: ptr<char>, page: ptr<BrowserPage>, view: BrowserRect, zoom: i64) -> i64:
+    # Screenshots sample the deterministic first frame.
+    let next: i64 = 0
+    return browser_draw_document_at(surface, page, view, zoom, 0, &next)
+
+unsafe fn browser_draw_document_at(surface: ptr<char>, page: ptr<BrowserPage>, view: BrowserRect, zoom: i64, elapsed: i64, next: ptr<i64>) -> i64:
+    next[0] = 0
     if cairo_surface_status(surface) != 0: return -12
     let cr: ptr<char> = cairo_create(surface)
     defer cairo_destroy(cr)
@@ -50,13 +144,20 @@ unsafe fn browser_draw_document(surface: ptr<char>, page: ptr<BrowserPage>, view
     cairo_rectangle(cr, 0.0, 0.0, view.w as f64, view.h as f64)
     cairo_clip(cr)
     let canvas_node: i64 = -1
+    let paint: ptr<WebAnimationPaint> = 0 as ptr<WebAnimationPaint>
+    let positions: ptr<WebScrollPosition>
     if page.visual:
+        positions = browser_scroll_origins(page, view.y)
+        paint = browser_animation_paint(page, elapsed, next)
         let styles: ptr<BrowserStyle> = buffer_data(&page.storage.visual.styles)
-        canvas_node = browser_canvas_background(page, styles)
+        canvas_node = browser_canvas_background(page, styles, paint)
         if canvas_node > 0:
-            let box: ptr<CssLayoutBox> = &page.boxes[canvas_node]
-            let rect: BrowserRect = BrowserRect(box.x, box.y - view.y, max(1, box.width), max(1, box.height))
-            browser_background(cr, &styles[canvas_node], rect)
+            let rect: BrowserRect = browser_project_box(page, canvas_node, positions, view.y)
+            rect.w = max(1, rect.w)
+            rect.h = max(1, rect.h)
+            let style: BrowserStyle = styles[canvas_node]
+            if paint != (0 as ptr<WebAnimationPaint>): style.background = paint[canvas_node].background
+            browser_background(cr, &style, rect)
     let layout: ptr<char> = pango_cairo_create_layout(cr)
     if layout == (0 as ptr<char>): return -12
     defer g_object_unref(layout)
@@ -67,7 +168,10 @@ unsafe fn browser_draw_document(surface: ptr<char>, page: ptr<BrowserPage>, view
     if page.visual:
         pango_context_set_round_glyph_positions(pango_layout_get_context(layout), 0)
         let metrics: WebMetrics = WebMetrics(layout, font, 0, 0, 0 as i32, 0 as i32)
-        browser_draw_visual(cr, &metrics, page, view, canvas_node)
+        let transforms: ptr<WebTransform>
+        let projected: i64 = browser_project_transforms(page, positions, view.y, &transforms)
+        if projected < 0: return projected
+        browser_draw_visual(cr, &metrics, page, view, canvas_node, paint, positions, transforms)
         if cairo_status(cr) != 0: return -22
         return 0
     pango_font_description_set_family(font, "Noto Sans Mono, DejaVu Sans Mono, Monospace" as ptr<char>)
@@ -99,12 +203,14 @@ unsafe fn browser_draw_document(surface: ptr<char>, page: ptr<BrowserPage>, view
     if cairo_status(cr) != 0: return -22
     return 0
 
-unsafe fn browser_canvas_background(page: ptr<BrowserPage>, styles: ptr<BrowserStyle>) -> i64:
+unsafe fn browser_canvas_background(page: ptr<BrowserPage>, styles: ptr<BrowserStyle>, paint: ptr<WebAnimationPaint>) -> i64:
     let node: i64 = page.nodes[0].first_child
     while node > 0:
         let html: bool = html_name_equal(page.source, &page.nodes[node], "html")
         if html or html_name_equal(page.source, &page.nodes[node], "body"):
-            if not page.boxes[node].hidden and (styles[node].background >= 0 or styles[node].gradient[0] != 0): return node
+            let background: i64 = styles[node].background
+            if paint != (0 as ptr<WebAnimationPaint>): background = paint[node].background
+            if not page.boxes[node].hidden and (background >= 0 or styles[node].gradient[0] != 0): return node
             if html:
                 node = page.nodes[node].first_child
                 continue
@@ -146,13 +252,12 @@ unsafe fn browser_background(cr: ptr<char>, style: ptr<BrowserStyle>, rect: Brow
     cairo_set_source(cr, pattern)
     cairo_paint(cr)
 
-unsafe fn browser_draw_visual_box(cr: ptr<char>, style: ptr<BrowserStyle>, box: ptr<CssLayoutBox>, view: BrowserRect, skip_background: bool, shadow_budget: ptr<i64>):
-    let rect: BrowserRect = BrowserRect(box.x, box.y - view.y, box.width, box.height)
+unsafe fn browser_draw_visual_box(cr: ptr<char>, style: ptr<BrowserStyle>, rect: BrowserRect, clip: BrowserRect, skip_background: bool, shadow_budget: ptr<i64>, math: ptr<WebMathView>):
     if rect.w <= 0 or rect.h <= 0: return
-    let border: i64 = min(32, web_pixels(style.border, box.width, style.font))
-    let radius: i64 = web_pixels(style.radius, box.width, style.font)
-    browser_shadow(cr, style, rect, radius, view, shadow_budget)
-    if rect.y >= view.h or rect.y + rect.h <= 0 or rect.x >= view.w or rect.x + rect.w <= 0: return
+    let border: i64 = min(32, web_pixels(style.border, rect.w, math))
+    let radius: i64 = web_pixels(style.radius, rect.w, math)
+    browser_shadow(cr, style, rect, radius, clip, shadow_budget)
+    if rect.y >= clip.y + clip.h or rect.y + rect.h <= clip.y or rect.x >= clip.x + clip.w or rect.x + rect.w <= clip.x: return
     if not skip_background and (style.background >= 0 or style.gradient[0] != 0):
         cairo_save(cr)
         browser_box_path(cr, rect, radius)
@@ -172,12 +277,11 @@ unsafe fn browser_draw_visual_box(cr: ptr<char>, style: ptr<BrowserStyle>, box: 
         cairo_fill(cr)
         cairo_restore(cr)
 
-unsafe fn browser_draw_replaced(cr: ptr<char>, frame: BrowserVideoFrame, rect: BrowserRect, border: BrowserRect, style: ptr<BrowserStyle>, fit: i64):
+unsafe fn browser_draw_replaced(cr: ptr<char>, frame: BrowserVideoFrame, rect: BrowserRect, border: BrowserRect, radius: i64, fit: i64):
     cairo_save(cr)
     defer cairo_restore(cr)
     cairo_rectangle(cr, rect.x as f64, rect.y as f64, rect.w as f64, rect.h as f64)
     cairo_clip(cr)
-    let radius: i64 = web_pixels(style.radius, border.w, style.font)
     if radius > 0:
         browser_box_path(cr, border, radius)
         cairo_clip(cr)
@@ -199,21 +303,18 @@ unsafe fn browser_draw_replaced(cr: ptr<char>, frame: BrowserVideoFrame, rect: B
     cairo_rectangle(cr, 0.0, 0.0, frame.width as f64, frame.height as f64)
     cairo_fill(cr)
 
-unsafe fn browser_draw_video(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, run: ptr<CssFlowFragment>, style: ptr<BrowserStyle>, view: BrowserRect):
-    let node: i64 = run.node_index
-    let box: ptr<CssLayoutBox> = &page.boxes[node]
-    let rect: BrowserRect = BrowserRect(box.x, box.y - view.y, box.width, box.height)
-    let media: BrowserRect = BrowserRect(run.x, run.y - view.y, run.advance, run.line_height)
+unsafe fn browser_draw_video(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, node: i64, style: ptr<BrowserStyle>, rect: BrowserRect, media: BrowserRect, math: ptr<WebMathView>):
     if media.w <= 0 or media.h <= 0: return
+    let radius: i64 = web_pixels(style.radius, rect.w, math)
     let video: ptr<BrowserVideo> = &page.storage.visual.video
     let phase: i64 = 0
     if video.node == node: phase = video.phase
     if phase > 0 and video.image.surface != (0 as ptr<char>):
-        browser_draw_replaced(cr, video.image, media, rect, style, style.object_fit)
+        browser_draw_replaced(cr, video.image, media, rect, radius, style.object_fit)
     else:
         let poster: ptr<BrowserImage> = browser_image_at(&page.storage.visual.images, node)
         if poster != (0 as ptr<BrowserImage>):
-            browser_draw_replaced(cr, BrowserVideoFrame(poster.surface, poster.width, poster.height), media, rect, style, style.object_fit)
+            browser_draw_replaced(cr, BrowserVideoFrame(poster.surface, poster.width, poster.height), media, rect, radius, style.object_fit)
     if media.w < 34 or media.h < 28: return
     let label: string = "Смотреть видео"
     if phase == BROWSER_VIDEO_LOADING: label = "Загрузка…"
@@ -228,7 +329,7 @@ unsafe fn browser_draw_video(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<
         badge = BrowserRect(media.x + (media.w - badge.w) / 2, media.y + (media.h - badge.h) / 2, badge.w, badge.h)
     cairo_save(cr)
     defer cairo_restore(cr)
-    browser_box_path(cr, rect, web_pixels(style.radius, rect.w, style.font))
+    browser_box_path(cr, rect, radius)
     cairo_clip(cr)
     if (phase == BROWSER_VIDEO_PLAYING or phase == BROWSER_VIDEO_PAUSED or phase == BROWSER_VIDEO_ENDED) and video.duration_ms > 0 and media.w > 64 and media.h >= 44:
         let track: BrowserRect = BrowserRect(media.x + 8, media.y + media.h - 6, media.w - 16, 3)
@@ -260,13 +361,13 @@ unsafe fn browser_draw_video(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<
     cairo_move_to(cr, (badge.x + max(4, (badge.w - text_width) / 2)) as f64, (badge.y + (badge.h - text_height) / 2) as f64)
     pango_cairo_show_layout(cr, metrics.layout)
 
-unsafe fn browser_draw_visual_run(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, run: ptr<CssFlowFragment>, style: ptr<BrowserStyle>, view: BrowserRect):
-    let top: i64 = run.y - view.y
-    let right: i64 = min(view.w, run.clip_x + run.clip_width)
-    if top >= view.h or top + run.line_height <= 0 or run.x >= right: return
+unsafe fn browser_draw_visual_run(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, run: ptr<CssFlowFragment>, style: ptr<BrowserStyle>, top: i64, right: i64, clip: BrowserRect, math: ptr<WebMathView>, color: i64):
     if run.byte_length == 0:
+        let box: ptr<CssLayoutBox> = &page.boxes[run.node_index]
+        let rect: BrowserRect = BrowserRect(box.x, box.y + top - run.y, box.width, box.height)
+        let media: BrowserRect = BrowserRect(run.x, top, run.advance, run.line_height)
         if html_name_equal(page.source, &page.nodes[run.node_index], "video"):
-            browser_draw_video(cr, metrics, page, run, style, view)
+            browser_draw_video(cr, metrics, page, run.node_index, style, rect, media, math)
             return
         let image: ptr<BrowserImage> = browser_image_at(&page.storage.visual.images, run.node_index)
         if image == (0 as ptr<BrowserImage>): return
@@ -274,8 +375,7 @@ unsafe fn browser_draw_visual_run(cr: ptr<char>, metrics: ptr<WebMetrics>, page:
         cairo_save(cr)
         cairo_rectangle(cr, run.x as f64, top as f64, min(run.advance, right - run.x) as f64, run.line_height as f64)
         cairo_clip(cr)
-        let box: ptr<CssLayoutBox> = &page.boxes[run.node_index]
-        browser_draw_replaced(cr, BrowserVideoFrame(image.surface, image.width, image.height), BrowserRect(run.x, top, run.advance, run.line_height), BrowserRect(box.x, box.y - view.y, box.width, box.height), style, style.object_fit)
+        browser_draw_replaced(cr, BrowserVideoFrame(image.surface, image.width, image.height), media, rect, web_pixels(style.radius, rect.w, math), style.object_fit)
         cairo_restore(cr)
         return
     web_set_font(metrics, style)
@@ -285,9 +385,9 @@ unsafe fn browser_draw_visual_run(cr: ptr<char>, metrics: ptr<WebMetrics>, page:
     let clipped: bool = run.x + run.advance > right
     if clipped:
         cairo_save(cr)
-        cairo_rectangle(cr, run.x as f64, 0.0, (right - run.x) as f64, view.h as f64)
+        cairo_rectangle(cr, run.x as f64, clip.y as f64, (right - run.x) as f64, clip.h as f64)
         cairo_clip(cr)
-    web_color_source(cr, run.color_rgb)
+    web_color_source(cr, color)
     cairo_move_to(cr, run.x as f64, (baseline as f64) - ascent)
     pango_cairo_show_layout(cr, metrics.layout)
     if style.underline and run.advance > 0:
@@ -295,16 +395,92 @@ unsafe fn browser_draw_visual_run(cr: ptr<char>, metrics: ptr<WebMetrics>, page:
         cairo_fill(cr)
     if clipped: cairo_restore(cr)
 
-unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, view: BrowserRect, canvas_node: i64):
+unsafe fn browser_transform_clip(transform: ptr<WebTransform>, view: BrowserRect) -> BrowserRect:
+    # Cull against inverse-mapped bounds; the actual Cairo clip stays in device space.
+    let a: WebPoint = web_transform_unproject(transform, WebPoint(0.0, 0.0))
+    let b: WebPoint = web_transform_unproject(transform, WebPoint(view.w as f64, 0.0))
+    let c: WebPoint = web_transform_unproject(transform, WebPoint(0.0, view.h as f64))
+    let d: WebPoint = web_transform_unproject(transform, WebPoint(view.w as f64, view.h as f64))
+    let limit: f64 = 1000000000000.0
+    let x: i64 = floor(clamp(min(min(a.x, b.x), min(c.x, d.x)), 0.0 - limit, limit))
+    let y: i64 = floor(clamp(min(min(a.y, b.y), min(c.y, d.y)), 0.0 - limit, limit))
+    let right: i64 = ceil(clamp(max(max(a.x, b.x), max(c.x, d.x)), 0.0 - limit, limit))
+    let bottom: i64 = ceil(clamp(max(max(a.y, b.y), max(c.y, d.y)), 0.0 - limit, limit))
+    return BrowserRect(x, y, right - x, bottom - y)
+
+unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, view: BrowserRect, canvas_node: i64, paint: ptr<WebAnimationPaint>, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>):
     let styles: ptr<BrowserStyle> = buffer_data(&page.storage.visual.styles)
-    let node: i64 = 1
-    let at: i64 = 0
+    let generated: ptr<WebGenerated> = &page.storage.visual.generated
+    let math: ptr<Buffer<WebMathNode>> = &page.storage.visual.math
+    let math_view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), page.layout_width, page.layout_height)
     let shadow_budget: i64 = 524288
-    while node < page.node_count:
-        let box: ptr<CssLayoutBox> = &page.boxes[node]
-        if not box.hidden and page.nodes[node].kind == HTML_ELEMENT:
-            browser_draw_visual_box(cr, &styles[node], box, view, node == canvas_node, &shadow_budget)
-        while at < page.fragment_count and page.fragments[at].node_index == node:
-            if not box.hidden: browser_draw_visual_run(cr, metrics, page, &page.fragments[at], &styles[node], view)
-            at += 1
-        node += 1
+    let cursor: WebPaintCursor = browser_page_paint_cursor(page, false)
+    let viewport: BrowserRect = BrowserRect(0, 0, view.w, view.h)
+    let clip: BrowserRect = viewport
+    let clip_owner: i64 = 0
+    let default_offset: i64 = 0 - view.y
+    while true:
+        let entry: i64 = web_paint_next(&cursor)
+        if entry == 0: break
+        let origin: i64 = entry
+        let fragment: ptr<CssFlowFragment>
+        if entry < 0:
+            fragment = &page.fragments[-1 - entry]
+            origin = fragment.node_index
+        if page.boxes[origin].hidden: continue
+        if entry > 0 and page.nodes[origin].kind != HTML_ELEMENT: continue
+        let owner: i64 = 0
+        if transforms != (0 as ptr<WebTransform>): owner = transforms[origin].owner
+        if owner < 0: continue
+        if clip_owner != owner:
+            clip_owner = owner
+            clip = viewport
+            if owner > 0: clip = browser_transform_clip(&transforms[owner], viewport)
+        if entry > 0:
+            let rect: BrowserRect = browser_project_box(page, origin, positions, view.y)
+            let style: ptr<BrowserStyle> = &styles[origin]
+            if style.shadow[0] == 0 and (rect.y >= clip.y + clip.h or rect.y + rect.h <= clip.y or rect.x >= clip.x + clip.w or rect.x + rect.w <= clip.x): continue
+            if owner > 0:
+                cairo_save(cr)
+                cairo_transform(cr, &transforms[owner].matrix)
+            if paint != (0 as ptr<WebAnimationPaint>) and (paint[origin].background != style.background or paint[origin].color != style.color):
+                let sampled: BrowserStyle = style[0]
+                sampled.background = paint[origin].background
+                sampled.color = paint[origin].color
+                browser_draw_visual_box(cr, &sampled, rect, clip, origin == canvas_node, &shadow_budget, &math_view)
+            else: browser_draw_visual_box(cr, style, rect, clip, origin == canvas_node, &shadow_budget, &math_view)
+            if owner > 0: cairo_restore(cr)
+            continue
+        let top: i64 = fragment.y + default_offset
+        if positions != (0 as ptr<WebScrollPosition>): top = fragment.y + positions[origin].origin
+        let right: i64 = min(clip.x + clip.w, fragment.clip_x + fragment.clip_width)
+        let visible: bool = top < clip.y + clip.h and top + fragment.line_height > clip.y and fragment.x < right
+        let pseudo: ptr<WebPseudo>
+        if fragment.pseudo == 0:
+            if not visible: continue
+        else:
+            pseudo = web_pseudo_at(generated, origin, fragment.pseudo)
+            if pseudo == (0 as ptr<WebPseudo>): continue
+            if not visible and pseudo.style.shadow[0] == 0: continue
+        if owner > 0:
+            cairo_save(cr)
+            cairo_transform(cr, &transforms[owner].matrix)
+            if visible: pango_cairo_update_layout(cr, metrics.layout)
+        if fragment.pseudo == 0:
+            let color: i64 = fragment.color_rgb
+            if paint != (0 as ptr<WebAnimationPaint>): color = paint[origin].color
+            browser_draw_visual_run(cr, metrics, page, fragment, &styles[origin], top, right, clip, &math_view, color)
+        else:
+            let style: BrowserStyle = pseudo.style
+            if paint != (0 as ptr<WebAnimationPaint>):
+                if style.paint_color_inherited: style.color = paint[origin].color
+                if style.paint_background_inherited: style.background = paint[origin].background
+            if fragment.byte_length == 0 or style.display == WEB_INLINE:
+                let left: i64 = max(fragment.clip_x, fragment.x)
+                let end: i64 = min(fragment.clip_x + fragment.clip_width, fragment.x + fragment.advance)
+                let piece: BrowserRect = BrowserRect(left, top, end - left, fragment.line_height)
+                browser_draw_visual_box(cr, &style, piece, clip, false, &shadow_budget, &math_view)
+            if fragment.byte_length > 0 and visible: browser_draw_visual_run(cr, metrics, page, fragment, &style, top, right, clip, &math_view, style.color)
+        if owner > 0:
+            cairo_restore(cr)
+            if visible: pango_cairo_update_layout(cr, metrics.layout)

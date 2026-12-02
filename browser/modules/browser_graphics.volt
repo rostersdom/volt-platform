@@ -7,6 +7,8 @@ unsafe extern fn cairo_image_surface_create(format: i32, width: i32, height: i32
 unsafe extern fn cairo_image_surface_create_for_data(data: ptr<char>, format: i32, width: i32, height: i32, stride: i32) -> ptr<char>
 unsafe extern fn cairo_image_surface_get_data(surface: ptr<char>) -> ptr<char>
 unsafe extern fn cairo_image_surface_get_stride(surface: ptr<char>) -> i32
+unsafe extern fn cairo_image_surface_get_width(surface: ptr<char>) -> i32
+unsafe extern fn cairo_image_surface_get_height(surface: ptr<char>) -> i32
 unsafe extern fn cairo_surface_status(surface: ptr<char>) -> i32
 unsafe extern fn cairo_surface_flush(surface: ptr<char>)
 unsafe extern fn cairo_surface_destroy(surface: ptr<char>)
@@ -47,6 +49,7 @@ unsafe extern fn cairo_set_line_cap(context: ptr<char>, cap: i32)
 unsafe extern fn cairo_set_line_join(context: ptr<char>, join: i32)
 unsafe extern fn pango_cairo_create_layout(context: ptr<char>) -> ptr<char>
 unsafe extern fn pango_cairo_show_layout(context: ptr<char>, layout: ptr<char>)
+unsafe extern fn pango_cairo_update_layout(context: ptr<char>, layout: ptr<char>)
 unsafe extern fn pango_cairo_font_map_new() -> ptr<char>
 unsafe extern fn pango_font_map_create_context(map: ptr<char>) -> ptr<char>
 unsafe extern fn pango_context_set_round_glyph_positions(context: ptr<char>, enabled: i32)

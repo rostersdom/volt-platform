@@ -1,4 +1,4 @@
-use browser_controller
+use browser_window
 
 unsafe fn visual_link_node(page: ptr<BrowserPage>, id: string) -> i64:
     let i: i64 = 1
@@ -24,20 +24,20 @@ unsafe fn visual_check(path: string) -> i64:
     if browser_load_candidate(&page, &data, path, -1, BrowserViewport(640, 480), &network) != 0: panic("visual page load failed")
     let first: i64 = visual_link_node(&page, "first")
     let second: i64 = visual_link_node(&page, "second")
-    if page.boxes[first].y != page.boxes[second].y or page.boxes[first].x >= page.boxes[second].x: panic("wide grid placement")
+    if page.boxes[first].y != page.boxes[second].y or page.boxes[first].x >= page.boxes[second].x or page.boxes[second].height != 52: panic("wide grid placement")
     let styles: ptr<BrowserStyle> = buffer_data(&page.storage.visual.styles)
     if styles[second].background != 0x840020: panic("initial cascade")
     let target: [8193]char
     if browser_hit_test(&page, 0, page.boxes[second].x + 2, page.boxes[second].y + 2, &target[0]) <= 0 or (&target[0]) as string != "#second": panic("wide link hit")
     if browser_reflow_page(&page, &spare, BrowserViewport(440, 480)) != 0: panic("responsive reflow")
-    if page.boxes[first].x != page.boxes[second].x or page.boxes[second].y <= page.boxes[first].y: panic("narrow grid placement")
+    if page.boxes[first].x != page.boxes[second].x or page.boxes[second].y - page.boxes[first].y != 60 or page.boxes[second].height != 64: panic("narrow grid placement")
     styles = buffer_data(&page.storage.visual.styles)
     if styles[second].background != 0x005580: panic("media query did not recascade")
     if browser_hit_test(&page, 0, page.boxes[second].x + 2, page.boxes[second].y + 2, &target[0]) <= 0 or (&target[0]) as string != "#second": panic("narrow link hit")
     if browser_reflow_page(&page, &spare, BrowserViewport(460, 480)) != 0: panic("same-media reflow")
     if styles != buffer_data(&page.storage.visual.styles): panic("unnecessary style replacement")
     if browser_reflow_page(&page, &spare, BrowserViewport(640, 480)) != 0: panic("wide reflow")
-    if page.boxes[first].y != page.boxes[second].y: panic("wide placement not restored")
+    if page.boxes[first].y != page.boxes[second].y or page.boxes[second].height != 52: panic("wide placement not restored")
     let viewport_fixture: string = "<style>body{margin:0}.space{background:#1a334d}</style><div id='spacer' class='space' style='width:50vw;height:25vh'></div>"
     data.len = 0
     if http_append_text(&data, viewport_fixture) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
@@ -46,6 +46,107 @@ unsafe fn visual_check(path: string) -> i64:
     if page.boxes[spacer].width != 320 or page.boxes[spacer].height != 120: panic("viewport units did not resolve")
     if browser_reflow_page(&page, &spare, BrowserViewport(640, 320)) != 0: panic("height-only reflow failed")
     if page.boxes[spacer].height != 80 or page.boxes[spacer].width != 320: panic("viewport length did not follow height")
+    let height_media: string = "<style>body{margin:0}#spacer{width:20px;height:10px;animation:draw 0s forwards}@keyframes draw{to{background:red}}@media (height >= 480px){#spacer{height:20px}}@media (orientation:portrait){@keyframes draw{to{background:blue}}}</style><div id='spacer'></div>"
+    data.len = 0
+    if http_append_text(&data, height_media) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "height-media.html", &page, 640) != 0: panic("height media layout")
+    let height_target: i64 = visual_link_node(&page, "spacer")
+    if page.boxes[height_target].height != 20: panic("initial height query")
+    styles = buffer_data(&page.storage.visual.styles)
+    let wide_animation: i64 = styles[height_target].animation[WEB_ANIMATION_NAME]
+    if browser_reflow_page(&page, &spare, BrowserViewport(640, 440)) != 0 or page.boxes[height_target].height != 10: panic("height-only recascade")
+    if browser_reflow_page(&page, &spare, BrowserViewport(640, 639)) != 0 or page.boxes[height_target].height != 20: panic("height query restored")
+    styles = buffer_data(&page.storage.visual.styles)
+    if styles[height_target].animation[WEB_ANIMATION_NAME] != wide_animation: panic("landscape keyframe binding changed")
+    if browser_reflow_page(&page, &spare, BrowserViewport(640, 640)) != 0 or page.boxes[height_target].height != 20: panic("square viewport recascade")
+    styles = buffer_data(&page.storage.visual.styles)
+    if styles[height_target].animation[WEB_ANIMATION_NAME] == wide_animation: panic("orientation did not recascade conditional keyframes")
+    let math: string = "<style>body{margin:0;--cut:10px}.space{background:#1a334d}</style><a href='#spacer' id='spacer' class='space' style='display:block;width:max(160px,calc(50% - var(--cut)));height:clamp(30px,calc(25vh - var(--cut)),160px)'></a>"
+    data.len = 0
+    if http_append_text(&data, math) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "math.html", &page, 640) != 0: panic("math length layout failed")
+    let sized: i64 = visual_link_node(&page, "spacer")
+    if page.boxes[sized].width != 310 or page.boxes[sized].height != 110: panic("math lengths did not resolve")
+    if browser_reflow_page(&page, &spare, BrowserViewport(640, 320)) != 0: panic("math height-only reflow failed")
+    if page.boxes[sized].width != 310 or page.boxes[sized].height != 70: panic("math length did not follow height")
+    if browser_reflow_page(&page, &spare, BrowserViewport(440, 320)) != 0: panic("math width reflow failed")
+    if page.boxes[sized].width != 210 or page.boxes[sized].height != 70: panic("math length did not follow width")
+    if browser_hit_test(&page, 0, 209, 69, &target[0]) <= 0 or (&target[0]) as string != "#spacer": panic("math geometry link hit")
+    if browser_hit_test(&page, 0, 210, 69, &target[0]) > 0: panic("math geometry clickable beyond its edge")
+    let flex: string = "<style>body{margin:0}nav{display:flex;flex-flow:row-reverse;gap:10px}nav a{width:60px;height:24px;line-height:24px}@media(max-width:480px){nav{flex-direction:column-reverse;height:90px;align-items:flex-end}}</style><nav><a id='first' href='#first'>First</a> <a id='second' href='#second'>Second</a></nav>"
+    data.len = 0
+    if http_append_text(&data, flex) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "flex.html", &page, 640) != 0: panic("flex layout failed")
+    if browser_hit_test(&page, 0, 582, 10, &target[0]) <= 0 or (&target[0]) as string != "#first": panic("reversed row link hit")
+    if browser_reflow_page(&page, &spare, BrowserViewport(440, 480)) != 0: panic("flex responsive reflow")
+    if browser_hit_test(&page, 0, 382, 70, &target[0]) <= 0 or (&target[0]) as string != "#first": panic("reversed column link hit")
+    if browser_hit_test(&page, 0, 382, 40, &target[0]) <= 0 or (&target[0]) as string != "#second": panic("second column link hit")
+    if browser_hit_test(&page, 0, 382, 60, &target[0]) > 0: panic("flex gap is not clickable")
+    let position: BrowserReadingPosition = browser_reading_position(&page, 18)
+    let visible: i64 = visual_link_node(&page, "second")
+    if position.node != page.nodes[visible].first_child: panic("reading position skipped the first visible flex item")
+    let fixed_reading: string = "<style>body{margin:0}header{height:200px}a{display:block;height:20px}footer{height:400px}@media(max-width:480px){a{position:fixed;top:0;left:0}}</style><header></header><a href='#anchor'>Anchor</a><footer>Footer</footer>"
+    data.len = 0
+    if http_append_text(&data, fixed_reading) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "reading.html", &page, 640) != 0: panic("fixed reading layout")
+    position = browser_reading_position(&page, 204)
+    if position.node < 1 or position.inset != 4: panic("initial reading position")
+    if browser_reflow_page(&page, &spare, BrowserViewport(440, 480)) != 0: panic("fixed reading reflow")
+    if browser_reading_offset(&page, position, 204) != 204: panic("a newly fixed word moved the reading position")
+    if browser_reading_position(&page, 0).node == position.node: panic("a fixed word became a reading anchor")
+    let overflow: string = "<style>body{margin:0}nav{display:flex;flex-flow:column-reverse;height:30px;width:60px}nav div{flex:none;height:20px;line-height:20px}</style><nav><div></div><div><a href='#overflow'>Link</a></div><div></div></nav>"
+    data.len = 0
+    if http_append_text(&data, overflow) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "overflow.html", &page, 640) != 0: panic("overflowing flex layout failed")
+    if browser_hit_test(&page, 0, 2, 4, &target[0]) <= 0 or (&target[0]) as string != "#overflow": panic("partially visible link hit")
+    let overlap: string = "<style>body{margin:0}nav{display:flex;flex-wrap:wrap;width:100px}nav a,nav div{width:100px;height:20px;background:blue}.short{height:8px;line-height:24px}</style><nav><a class='short' href='#first'>First link</a><a href='#second'></a></nav><nav><a class='short' href='#hidden'>Hidden link</a><div id='cover'></div></nav>"
+    data.len = 0
+    if http_append_text(&data, overlap) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "overlap.html", &page, 640) != 0: panic("overlapping links layout failed")
+    if browser_hit_test(&page, 0, 20, 2, &target[0]) <= 0 or (&target[0]) as string != "#first": panic("top of first link unclickable")
+    if browser_hit_test(&page, 0, 20, 10, &target[0]) <= 0 or (&target[0]) as string != "#second": panic("click reached the covered link instead of the visible one")
+    let cover: i64 = visual_link_node(&page, "cover")
+    if browser_hit_test(&page, 0, 20, page.boxes[cover].y + 2, &target[0]) > 0: panic("click reached a link behind a non-link box")
+    let generated: string = "<style>body{margin:0;font:20px/20px monospace}a::before{content:'A'}span::after{content:'C'}a::after{content:attr(data-tail);--ink:blue;color:var(--ink)}@media(max-width:480px){a::before{content:none}a::after{content:'E';color:red}}</style><a id='link' href='#link' data-tail='D'><span>B</span></a>"
+    data.len = 0
+    if http_append_text(&data, generated) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "generated.html", &page, 640) != 0: panic("generated content layout failed")
+    let owner: i64 = visual_link_node(&page, "link")
+    let child: i64 = page.nodes[owner].first_child
+    if child < 0 or not html_name_equal(page.source, &page.nodes[child], "span"): panic("generated content entered DOM")
+    let text: i64 = page.nodes[child].first_child
+    if page.text_length != 4 or page.fragment_count != 4 or not css_bytes_equal(page.flow_text, "ABCD" as ptr<char>, 4, false): panic("generated flow order")
+    if text < 0 or page.nodes[owner].last_child != child or page.nodes[child].next_sibling >= 0 or page.nodes[text].kind != HTML_TEXT_NODE: panic("generated content entered DOM")
+    if page.fragments[2].node_index != child or page.fragments[3].node_index != owner or css_fragment_paint_node(&page.fragments[3]) != text: panic("generated paint order")
+    for i in 0..page.fragment_count:
+        let run: ptr<CssFlowFragment> = &page.fragments[i]
+        if browser_find_hit(&page, 0, run.x + 1, run.y + 1, 480, 0 as ptr<char>) != run.node_index: panic("generated hit origin")
+        if browser_hit_test(&page, 0, run.x + 1, run.y + 1, &target[0]) <= 0 or (&target[0]) as string != "#link": panic("generated link hit")
+    let overrides: ptr<CssTextOverrides> = mmap(sizeof(CssTextOverrides)) as ptr<CssTextOverrides>
+    if (overrides as i64) <= 0: return 1
+    defer munmap(overrides as ptr<char>, sizeof(CssTextOverrides))
+    overrides.count = 1
+    overrides.total = 1
+    overrides.entries[0].node = owner
+    overrides.entries[0].length = 1
+    overrides.entries[0].text[0] = 'J'
+    if browser_relayout(&page, &spare, BrowserViewport(440, 480), overrides) != 0: panic("generated media and text relayout")
+    if page.text_length != 2 or not css_bytes_equal(page.flow_text, "JE" as ptr<char>, 2, false) or page.fragment_count != 2: panic("generated content should bracket overridden text")
+    if page.fragments[1].color_rgb != 0xff0000 or page.fragments[1].node_index != owner or not page.boxes[child].hidden: panic("generated media style or override visibility")
+    let last: ptr<CssFlowFragment> = &page.fragments[1]
+    if browser_hit_test(&page, 0, last.x + 1, last.y + 1, &target[0]) <= 0 or (&target[0]) as string != "#link": panic("reflowed generated link hit")
+    let covered_link: string = "<style>body{margin:0}div{position:relative;left:calc(6px + 4px)}a{display:block;position:absolute;top:0;width:100px;height:20px;font:20px/20px monospace}a::after{content:' inner'}div::after{content:'';display:block;width:100px;height:20px;background:red}</style><div id='mask'><a href='#under'>Covered link</a></div>"
+    data.len = 0
+    if http_append_text(&data, covered_link) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "covered.html", &page, 640) != 0: panic("generated positional overlap layout failed")
+    let mask: i64 = visual_link_node(&page, "mask")
+    if browser_find_hit(&page, 0, 15, 10, 480, 0 as ptr<char>) != mask or browser_hit_test(&page, 0, 15, 10, &target[0]) > 0: panic("generated block should cover deferred descendants")
+    let covered_video: string = "<style>body{margin:0}div{height:4px}section::before{content:'';display:block;width:100px;height:20px;background:red}</style><div><video id='film' width='100' height='20'></video></div><section></section>"
+    data.len = 0
+    if http_append_text(&data, covered_video) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "covered-video.html", &page, 640) != 0: panic("generated video overlap layout failed")
+    let film: i64 = visual_link_node(&page, "film")
+    if browser_video_hit(&page, 5, 2) != film or browser_video_hit(&page, 5, 10) >= 0: panic("generated block should cover the video hit")
     return 0
 
 fn main() -> i64:

@@ -48,6 +48,7 @@ struct BrowserPageStorage:
     boxes: Buffer<CssLayoutBox>
     fragments: Buffer<CssFlowFragment>
     text: Buffer<char>
+    paint_order: Buffer<i32>
     js: BrowserJs
     visual: BrowserVisual
     youtube_node: i64
@@ -63,6 +64,7 @@ unsafe fn browser_page_free(storage: ptr<BrowserPageStorage>):
     if storage == (0 as ptr<BrowserPageStorage>): return
     browser_js_close(&storage.js)
     browser_visual_free(&storage.visual)
+    buffer_free(&storage.paint_order)
     buffer_free(&storage.text)
     buffer_free(&storage.fragments)
     buffer_free(&storage.boxes)
@@ -92,6 +94,7 @@ unsafe fn browser_find_anchor(page: ptr<BrowserPage>, name: string) -> i64:
     let decoded: [8193]char
     let source: ptr<char> = page.source as ptr<char>
     let source_length: i64 = __volt_strlen(page.source)
+    let positions: ptr<WebScrollPosition> = browser_scroll_positions(page)
     let i: i64 = 1
     while i < page.node_count:
         let node: ptr<HtmlNode> = &page.nodes[i]
@@ -102,7 +105,10 @@ unsafe fn browser_find_anchor(page: ptr<BrowserPage>, name: string) -> i64:
             if index >= 0:
                 let attr: ptr<HtmlAttribute> = &page.attributes[index]
                 if attr.has_value and html_decode_range(source, source_length, attr.value_start, attr.value_length, &decoded[0], 8193) > 0:
-                    if (&decoded[0]) as string == name: return page.boxes[i].y
+                    if (&decoded[0]) as string == name:
+                        # Scrolling cannot bring a viewport-fixed target into view.
+                        if positions != (0 as ptr<WebScrollPosition>) and positions[i].fixed_root > 0: return -1
+                        return page.boxes[i].y
         i += 1
     if name == "top": return 0
     return -1
@@ -172,39 +178,160 @@ unsafe fn browser_hit_test_view(page: ptr<BrowserPage>, scroll_y: i64, x: i64, y
     if url_out == (0 as ptr<char>): return -22
     return browser_find_hit(page, scroll_y, x, y, height, url_out)
 
+fn browser_hit_axis(point: i64, start: i64, size: i64) -> bool:
+    if size <= 0 or point < start: return false
+    if start < 0: return point < start + size
+    return point - start < size
+
+unsafe fn browser_scroll_positions(page: ptr<BrowserPage>) -> ptr<WebScrollPosition>:
+    if page.visual and page.storage != (0 as ptr<BrowserPageStorage>) and buffer_len(&page.storage.visual.scroll_positions) == page.node_count:
+        return buffer_data(&page.storage.visual.scroll_positions)
+    return 0 as ptr<WebScrollPosition>
+
+# Keep document geometry intact while sharing the viewport origin between paint and hit testing.
+unsafe fn browser_scroll_origins(page: ptr<BrowserPage>, scroll_y: i64) -> ptr<WebScrollPosition>:
+    let positions: ptr<WebScrollPosition> = browser_scroll_positions(page)
+    if positions == (0 as ptr<WebScrollPosition>) or (scroll_y >= 0 and page.storage.visual.scroll_position_at == scroll_y): return positions
+    positions[0].origin = 0 - scroll_y
+    for node in 1..page.node_count:
+        let position: ptr<WebScrollPosition> = &positions[node]
+        if position.fixed_root > 0:
+            position.origin = 0
+            continue
+        position.origin = positions[position.origin_parent].origin
+        if position.container < 0: continue
+        let box: ptr<CssLayoutBox> = &page.boxes[node]
+        let y: i64 = box.y + position.origin
+        let container: i64 = positions[position.container].origin
+        if position.top != WEB_INSET_AUTO and y < position.top:
+            position.origin += min(position.top - y, max(0, position.max_y + container - y))
+        elif position.bottom != WEB_INSET_AUTO:
+            let start: i64 = 0
+            if position.top != WEB_INSET_AUTO: start = position.top
+            let edge: i64 = max(page.layout_height - position.bottom, start + box.height)
+            position.origin -= min(max(0, y + box.height - edge), max(0, y - position.min_y - container))
+    page.storage.visual.scroll_position_at = scroll_y
+    return positions
+
+unsafe fn browser_scroll_offset(positions: ptr<WebScrollPosition>, node: i64, scroll_y: i64) -> i64:
+    if positions == (0 as ptr<WebScrollPosition>): return 0 - scroll_y
+    return positions[node].origin
+
+unsafe fn browser_project_box(page: ptr<BrowserPage>, node: i64, positions: ptr<WebScrollPosition>, scroll_y: i64) -> BrowserRect:
+    let box: ptr<CssLayoutBox> = &page.boxes[node]
+    return BrowserRect(box.x, box.y + browser_scroll_offset(positions, node, scroll_y), box.width, box.height)
+
+unsafe fn browser_project_run(fragment: ptr<CssFlowFragment>, positions: ptr<WebScrollPosition>, scroll_y: i64) -> CssFlowFragment:
+    let run: CssFlowFragment = fragment[0]
+    let offset: i64 = browser_scroll_offset(positions, run.node_index, scroll_y)
+    run.y += offset
+    run.clip_y += offset
+    return run
+
+unsafe fn browser_project_transforms(page: ptr<BrowserPage>, positions: ptr<WebScrollPosition>, scroll_y: i64, out: ptr<ptr<WebTransform>>) -> i64:
+    out[0] = 0 as ptr<WebTransform>
+    let visual: ptr<BrowserVisual> = &page.storage.visual
+    if not visual.transformed_layout: return 0
+    if visual.transform_scroll == scroll_y and buffer_len(&visual.view_transforms) == page.node_count:
+        out[0] = buffer_data(&visual.view_transforms)
+        return 0
+    visual.view_transforms.storage.len = 0
+    if buffer_reserve(&visual.view_transforms, page.node_count) < 0: return -12
+    let styles: ptr<BrowserStyle> = buffer_data(&visual.styles)
+    let transforms: ptr<WebTransform> = buffer_data(&visual.view_transforms)
+    let math: WebMathView = WebMathView(buffer_data(&visual.math), buffer_len(&visual.math), page.layout_width, page.layout_height)
+    transforms[0] = WebTransform(web_matrix_identity(), 0)
+    for node in 1..page.node_count:
+        let parent: i64 = page.nodes[node].parent
+        if parent < 0 or parent >= node: return -22
+        let inherited: WebTransform = transforms[parent]
+        transforms[node] = inherited
+        if inherited.owner >= 0 and web_transform_affects_box(&styles[node], &page.boxes[node]):
+            transforms[node] = web_transform_compose(inherited, &styles[node].transform, browser_project_box(page, node, positions, scroll_y), &math, node)
+    visual.transform_scroll = scroll_y
+    visual.view_transforms.storage.len = page.node_count * sizeof(WebTransform)
+    out[0] = transforms
+    return 0
+
+unsafe fn browser_transform_hit(transforms: ptr<WebTransform>, node: i64, x: i64, y: i64, point: ptr<WebPoint>) -> bool:
+    point[0] = WebPoint(x as f64, y as f64)
+    if transforms == (0 as ptr<WebTransform>): return true
+    let transform: ptr<WebTransform> = &transforms[node]
+    if transform.owner < 0: return false
+    point[0] = web_transform_unproject(transform, point[0])
+    return true
+
+fn browser_visual_axis(point: f64, start: i64, size: i64) -> bool:
+    let distance: f64 = point - (start as f64)
+    return distance >= 0.0 and distance < (size as f64)
+
+unsafe fn browser_visual_box_hit(rect: BrowserRect, transforms: ptr<WebTransform>, node: i64, x: i64, y: i64) -> bool:
+    let point: WebPoint
+    return browser_transform_hit(transforms, node, x, y, &point) and browser_visual_axis(point.x, rect.x, rect.w) and browser_visual_axis(point.y, rect.y, rect.h)
+
+unsafe fn browser_visual_run_hit(run: ptr<CssFlowFragment>, transforms: ptr<WebTransform>, line: i64, advance: i64, x: i64, y: i64) -> bool:
+    let point: WebPoint
+    if not browser_transform_hit(transforms, run.node_index, x, y, &point): return false
+    return browser_visual_axis(point.x, run.clip_x, run.clip_width) and browser_visual_axis(point.y, run.clip_y, run.clip_height) and browser_visual_axis(point.x, run.x, advance) and browser_visual_axis(point.y, run.y, line)
+
 unsafe fn browser_find_hit(page: ptr<BrowserPage>, scroll_y: i64, x: i64, y: i64, height: i64, url_out: ptr<char>) -> i64:
+    return browser_find_hit_with_run(page, scroll_y, x, y, height, url_out, 0 as ptr<i64>)
+
+unsafe fn browser_page_paint_cursor(page: ptr<BrowserPage>, reverse: bool) -> WebPaintCursor:
+    if page.visual:
+        let order: ptr<Buffer<i32>> = &page.storage.paint_order
+        return web_paint_cursor(page.fragments, page.node_count, page.fragment_count, buffer_data(order), buffer_len(order), reverse)
+    return web_paint_cursor(page.fragments, 1, page.fragment_count, 0 as ptr<i32>, 0, reverse)
+
+unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i64, y: i64, height: i64, url_out: ptr<char>, run_out: ptr<i64>) -> i64:
+    if run_out != (0 as ptr<i64>): run_out[0] = -1
     if page == (0 as ptr<BrowserPage>) or x < 0 or y < 0 or y >= height or scroll_y < 0 or scroll_y > page.document_height: return -22
     let width: i64 = page.layout_width
     if width < 1: width = BROWSER_ENGINE_VIEW_WIDTH
     if x >= width: return -22
     if page.fragments == (0 as ptr<CssFlowFragment>) or page.flow_text == (0 as ptr<char>) or page.boxes == (0 as ptr<CssLayoutBox>): return -22
     if page.node_count < 1 or page.node_count > HTML_NODE_LIMIT: return -22
-    if page.fragment_count < 0 or page.fragment_count > CSS_FRAGMENT_LIMIT or page.text_length < 0 or page.text_length > HTML_DOCUMENT_LIMIT: return -22
+    let max_text: i64 = HTML_DOCUMENT_LIMIT
+    if page.visual: max_text += WEB_GENERATED_TEXT_LIMIT
+    if page.fragment_count < 0 or page.fragment_count > CSS_FRAGMENT_LIMIT or page.text_length < 0 or page.text_length > max_text: return -22
     if y > 9223372036854775807 - scroll_y: return -22
-    let document_y: i64 = y + scroll_y
-    let i: i64 = page.fragment_count - 1
-    while i >= 0:
-        let fragment: ptr<CssFlowFragment> = &page.fragments[i]
-        if fragment.node_index < 0 or fragment.node_index >= page.node_count or fragment.byte_start < 0 or fragment.byte_length < 0 or fragment.byte_start > page.text_length or fragment.byte_length > page.text_length - fragment.byte_start: return -22
-        if (fragment.byte_length > 0 or fragment.advance > 0) and fragment.clip_width > 0 and fragment.clip_height > 0 and fragment.x >= 0 and fragment.y >= 0 and fragment.clip_x >= 0 and fragment.clip_y >= 0:
-            let line: i64 = fragment.line_height
-            if line == 0: line = 16
-            if x >= fragment.x and x >= fragment.clip_x and x - fragment.clip_x < fragment.clip_width and document_y >= fragment.y and document_y - fragment.y < line and document_y >= fragment.clip_y and document_y - fragment.clip_y < fragment.clip_height and not page.boxes[fragment.node_index].hidden:
-                let advance: i64 = fragment.advance
-                if fragment.line_height == 0: advance = utf8_count(page.flow_text + fragment.byte_start, fragment.byte_length) * 6
-                if x - fragment.x < advance:
-                    # A null output requests the topmost node instead of a link.
-                    if url_out == (0 as ptr<char>): return fragment.node_index
-                    let resolved: i64 = browser_anchor_for_node(page.source, page.nodes, page.attributes, page.node_count, fragment.node_index, url_out)
-                    if resolved > 0: return resolved
-        i -= 1
+    let transforms: ptr<WebTransform> = 0 as ptr<WebTransform>
+    let positions: ptr<WebScrollPosition>
     if page.visual:
-        i = page.node_count - 1
-        while i > 0:
-            let box: ptr<CssLayoutBox> = &page.boxes[i]
-            if not box.hidden and x >= box.x and x - box.x < box.width and document_y >= box.y and document_y - box.y < box.height and html_name_equal(page.source, &page.nodes[i], "a"):
-                if url_out == (0 as ptr<char>): return i
-                let resolved: i64 = browser_anchor_for_node(page.source, page.nodes, page.attributes, page.node_count, i, url_out)
-                if resolved > 0: return resolved
-            i -= 1
+        if page.nodes == (0 as ptr<HtmlNode>) or page.storage == (0 as ptr<BrowserPageStorage>): return -22
+        positions = browser_scroll_origins(page, scroll_y)
+        let status: i64 = browser_project_transforms(page, positions, scroll_y, &transforms)
+        if status < 0: return status
+    let cursor: WebPaintCursor = browser_page_paint_cursor(page, true)
+    while true:
+        let entry: i64 = web_paint_next(&cursor)
+        if entry == 0: break
+        let node: i64 = entry
+        if entry > 0:
+            if page.boxes[node].hidden or page.nodes[node].kind != HTML_ELEMENT: continue
+            if not browser_visual_box_hit(browser_project_box(page, node, positions, scroll_y), transforms, node, x, y): continue
+        else:
+            let fragment: ptr<CssFlowFragment> = &page.fragments[-1 - entry]
+            node = fragment.node_index
+            if node < 0 or node >= page.node_count or fragment.byte_start < 0 or fragment.byte_length < 0 or fragment.byte_start > page.text_length or fragment.byte_length > page.text_length - fragment.byte_start: return -22
+            if page.boxes[node].hidden: continue
+            let line: i64 = fragment.line_height
+            if line == 0 and fragment.pseudo == 0: line = 16
+            let advance: i64 = fragment.advance
+            if transforms != (0 as ptr<WebTransform>):
+                let run: CssFlowFragment = browser_project_run(fragment, positions, scroll_y)
+                if fragment.line_height == 0: advance = utf8_count(page.flow_text + fragment.byte_start, fragment.byte_length) * 6
+                if not browser_visual_run_hit(&run, transforms, line, advance, x, y): continue
+            else:
+                if not page.visual and (fragment.x < 0 or fragment.y < 0 or fragment.clip_x < 0 or fragment.clip_y < 0): continue
+                let document_y: i64 = y - browser_scroll_offset(positions, node, scroll_y)
+                if not browser_hit_axis(x, fragment.clip_x, fragment.clip_width) or not browser_hit_axis(document_y, fragment.clip_y, fragment.clip_height) or not browser_hit_axis(document_y, fragment.y, line): continue
+                if fragment.line_height == 0: advance = utf8_count(page.flow_text + fragment.byte_start, fragment.byte_length) * 6
+                if not browser_hit_axis(x, fragment.x, advance): continue
+        if url_out == (0 as ptr<char>):
+            if run_out != (0 as ptr<i64>) and entry < 0: run_out[0] = -1 - entry
+            return node
+        let resolved: i64 = browser_anchor_for_node(page.source, page.nodes, page.attributes, page.node_count, node, url_out)
+        if resolved > 0: return resolved
+        if page.visual: return -1
     return -1

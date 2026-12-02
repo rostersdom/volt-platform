@@ -5,14 +5,19 @@ use buffer
 # Bounded CSS rule parser and simple selector matcher for the staged VOLT browser engine.
 const CSS_FRAGMENT_LIMIT: i64 = 262144
 const CSS_STYLESHEET_LIMIT: i64 = 65536
+const CSS_LAYER_LIMIT: i64 = 1024
+const CSS_LAYER_DEPTH: i64 = 8
+const CSS_SPECIFICITY_STRIDE: i64 = 1000000000
+const CSS_CASCADE_TIER_STRIDE: i64 = (CSS_LAYER_LIMIT + 2) * CSS_SPECIFICITY_STRIDE
 
 struct CssRule:
     selector_start: i64
     selector_count: i64
     declaration_start: i64
     declaration_count: i64
-    min_width: i64
-    max_width: i64
+    bounds: CssMediaRange
+    layer: i64  # One-based declaration event; 0 means unlayered.
+    layer_order: i64
 
 struct CssSelector:
     owner: i64
@@ -43,6 +48,13 @@ struct CssMatchContext:
     attributes: ptr<HtmlAttribute>
     node_count: i64
     node_index: i64
+    sibling_order: ptr<CssSiblingOrder>
+
+struct CssSiblingOrder:
+    index: i64
+    previous_type: i64
+    type_index: i64
+    type_reverse: i64
 
 struct CssCascadeContext:
     css_source: string
@@ -91,6 +103,13 @@ struct CssFlowFragment:
     advance: i64
     line_height: i64
     baseline: i64
+    pseudo: i64
+    paint_after: i64
+
+# Generated text belongs to its originating element even when it paints after descendants.
+unsafe fn css_fragment_paint_node(fragment: ptr<CssFlowFragment>) -> i64:
+    if fragment.paint_after > 0: return fragment.paint_after
+    return fragment.node_index
 
 struct CssFlowCursor:
     origin_x: i64
@@ -145,6 +164,14 @@ unsafe fn css_skip_comment(p: ptr<char>, at: ptr<i64>, end: i64) -> i64:
     at[0] += 2
     return 1
 
+unsafe fn css_trivia(p: ptr<char>, at: i64, end: i64) -> i64:
+    while at < end:
+        css_skip_space(p, &at, end)
+        let status: i64 = css_skip_comment(p, &at, end)
+        if status < 0: return -1
+        if status == 0: break
+    return at
+
 unsafe fn css_trim_end(p: ptr<char>, start: i64, end: i64) -> i64:
     let result: i64 = end
     while result > start and css_space(p[result - 1]): result -= 1
@@ -155,23 +182,38 @@ unsafe fn css_trim_start(p: ptr<char>, start: i64, end: i64) -> i64:
     while result < end and css_space(p[result]): result += 1
     return result
 
+unsafe fn css_value_end(p: ptr<char>, start: i64, end: i64) -> i64:
+    end = css_trim_end(p, start, end)
+    if end - start < 2 or p[end - 2] != '*' or p[end - 1] != '/': return end
+    let at: i64 = start
+    let last: i64 = start
+    let quote: char = '\0'
+    while at < end:
+        let c: char = p[at]
+        if c == '\\': at = min(end, at + 2)
+        elif quote != '\0':
+            if c == quote: quote = '\0'
+            at += 1
+        elif c == '\'' or c == '"':
+            quote = c
+            at += 1
+        elif css_space(c):
+            at += 1
+            continue
+        else:
+            let comment: i64 = css_skip_comment(p, &at, end)
+            if comment < 0: return end
+            if comment > 0: continue
+            at += 1
+        last = at
+    return last
+
 unsafe fn css_important_start(p: ptr<char>, start: i64, end: i64) -> i64:
-    let value_end: i64 = css_trim_end(p, start, end)
-    let word_end: i64 = value_end
-    let word_start: i64 = word_end - 9
-    if word_start < start: return value_end
-    let word: string = "important"
-    let q: ptr<char> = word as ptr<char>
-    let i: i64 = 0
-    while i < 9:
-        let a: i64 = p[word_start + i] as i64
-        if a >= 65 and a <= 90: a += 32
-        if a != q[i] as i64: return value_end
-        i += 1
-    let bang: i64 = word_start - 1
-    while bang >= start and css_space(p[bang]): bang -= 1
-    if bang < start or p[bang] != '!': return value_end
-    return css_trim_end(p, start, bang)
+    if end - start < 10 or not css_range_equal(p as string, end - 9, 9, "important"): return end
+    let bang: i64 = start
+    if css_find_delimiter(p, &bang, end, '!', '!') < 0 or bang == end: return end
+    if css_trivia(p, bang + 1, end) != end - 9: return end
+    return css_value_end(p, start, bang)
 
 struct CssSelectorBuffers:
     selectors: ptr<CssSelector>
@@ -184,8 +226,9 @@ unsafe fn css_selector_split(p: ptr<char>, start: i64, end: i64, owner: i64, buf
         let at: i64 = part_start
         let boundary: i64 = css_find_delimiter(p, &at, end, ',', ',')
         if boundary < 0: return boundary
-        let left: i64 = css_trim_start(p, part_start, boundary)
-        let right: i64 = css_trim_end(p, left, boundary)
+        let left: i64 = css_trivia(p, part_start, boundary)
+        if left < 0: return -22
+        let right: i64 = css_value_end(p, left, boundary)
         if right == left: return -22
         if buffers.used[0] >= buffers.capacity: return -7
         buffers.selectors[buffers.used[0]] = CssSelector(owner, left, right - left)
@@ -247,11 +290,13 @@ unsafe fn css_read_declaration(p: ptr<char>, position: ptr<i64>, end: i64, out: 
     let at: i64 = start
     let colon: i64 = css_find_delimiter(p, &at, stop, ':', '{')
     if colon < 0 or colon >= stop or p[colon] != ':': return 1
-    let property_end: i64 = css_trim_end(p, start, colon)
-    let value_start: i64 = css_trim_start(p, colon + 1, stop)
-    let raw_value_end: i64 = css_trim_end(p, value_start, stop)
+    let property_end: i64 = css_value_end(p, start, colon)
+    let value_start: i64 = css_trivia(p, colon + 1, stop)
+    if value_start < 0: return 1
+    let raw_value_end: i64 = css_value_end(p, value_start, stop)
     let value_end: i64 = css_important_start(p, value_start, raw_value_end)
-    if property_end <= start or value_end <= value_start: return 1
+    if property_end <= start: return 1
+    if value_end <= value_start and (property_end - start < 3 or p[start] != '-' or p[start + 1] != '-'): return 1
     out[0] = CssDeclaration(0, start, property_end - start, value_start, value_end - value_start, value_end != raw_value_end)
     return 0
 
@@ -378,14 +423,24 @@ unsafe fn css_class_token(html_source: string, attribute: ptr<HtmlAttribute>, cs
 fn css_ident_byte(c: char) -> bool:
     return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c == '-' or c as i64 >= 128
 
+unsafe fn css_ident_start(p: ptr<char>, at: i64, end: i64) -> bool:
+    if at >= end: return false
+    if p[at] == '-': at += 1
+    return at < end and css_ident_byte(p[at]) and (p[at] < '0' or p[at] > '9')
+
 fn css_combinator(c: char) -> bool:
     return c == '>' or c == '+' or c == '~'
 
 unsafe fn css_compound_end(p: ptr<char>, at: i64, end: i64) -> i64:
     while at < end and not css_space(p[at]) and not css_combinator(p[at]):
-        if p[at] == '[':
+        let comment: i64 = css_skip_comment(p, &at, end)
+        if comment < 0: return -1
+        if comment > 0: continue
+        if p[at] == '[' or p[at] == '(':
+            let close: char = ']'
+            if p[at] == '(': close = ')'
             at += 1
-            if css_find_delimiter(p, &at, end, ']', ']') < 0 or at == end: return -1
+            if css_find_delimiter(p, &at, end, close, close) < 0 or at == end: return -1
         at += 1
     return at
 
@@ -401,25 +456,53 @@ unsafe fn css_bytes_equal(a: ptr<char>, b: ptr<char>, length: i64, insensitive: 
         i += 1
     return true
 
+unsafe fn css_attribute_value(text: ptr<char>, size: i64, value: ptr<char>, length: i64, op: char, insensitive: bool) -> bool:
+    if op == '=': return size == length and css_bytes_equal(text, value, length, insensitive)
+    if op == '|': return length <= size and (size == length or text[length] == '-') and css_bytes_equal(text, value, length, insensitive)
+    if length == 0 or length > size: return false
+    if op == '^': return css_bytes_equal(text, value, length, insensitive)
+    if op == '$': return css_bytes_equal(text + size - length, value, length, insensitive)
+    let start: i64 = 0
+    if op == '*':
+        # shortcut: bound substring selector work on large attribute values.
+        if size > 4096 or length > 1024: return false
+        while start <= size - length:
+            if css_bytes_equal(text + start, value, length, insensitive): return true
+            start += 1
+    elif op == '~':
+        while start < size:
+            while start < size and html_space(text[start]): start += 1
+            let stop: i64 = start
+            while stop < size and not html_space(text[stop]): stop += 1
+            if stop - start == length and css_bytes_equal(text + start, value, length, insensitive): return true
+            start = stop
+    return false
+
 unsafe fn css_attribute_matches(source: string, start: i64, end: i64, html_source: string, node: ptr<HtmlNode>, attributes: ptr<HtmlAttribute>) -> bool:
     let p: ptr<char> = source as ptr<char>
     let name: i64 = css_trim_start(p, start, end)
+    if not css_ident_start(p, name, end): return false
     let i: i64 = name
     while i < end and css_ident_byte(p[i]): i += 1
     let name_length: i64 = i - name
     if name_length == 0: return false
     let attr: ptr<HtmlAttribute> = 0 as ptr<HtmlAttribute>
-    let a: i64 = 0
-    while a < node.attribute_count:
-        let item: ptr<HtmlAttribute> = &attributes[node.attribute_start + a]
-        if item.name_length == name_length and css_html_range_equal(source, name, html_source, item.name_start, name_length):
-            attr = item
-            break
-        a += 1
-    if attr == (0 as ptr<HtmlAttribute>): return false
+    if node != (0 as ptr<HtmlNode>):
+        let a: i64 = 0
+        while a < node.attribute_count:
+            let item: ptr<HtmlAttribute> = &attributes[node.attribute_start + a]
+            if item.name_length == name_length and css_html_range_equal(source, name, html_source, item.name_start, name_length):
+                attr = item
+                break
+            a += 1
+        if attr == (0 as ptr<HtmlAttribute>): return false
     i = css_trim_start(p, i, end)
     if i == end: return true
-    if p[i] != '=': return false
+    let op: char = p[i]
+    if op != '=':
+        if op != '^' and op != '$' and op != '*' and op != '~' and op != '|': return false
+        i += 1
+        if i == end or p[i] != '=': return false
     i = css_trim_start(p, i + 1, end)
     if i == end: return false
     let value: i64 = i
@@ -435,6 +518,7 @@ unsafe fn css_attribute_matches(source: string, start: i64, end: i64, html_sourc
         length = i - value
         i += 1
     else:
+        if not css_ident_start(p, i, end): return false
         while i < end and css_ident_byte(p[i]): i += 1
         length = i - value
         if length == 0: return false
@@ -446,33 +530,314 @@ unsafe fn css_attribute_matches(source: string, start: i64, end: i64, html_sourc
         insensitive = p[i] == 'i' or p[i] == 'I'
         if not insensitive and p[i] != 's' and p[i] != 'S': return false
         if css_trim_start(p, i + 1, end) != end: return false
+    if node == (0 as ptr<HtmlNode>): return true
     let text: ptr<char> = (html_source as ptr<char>) + attr.value_start
     i = 0
     while i < attr.value_length and text[i] != '&': i += 1
-    if i == attr.value_length: return attr.value_length == length and css_bytes_equal(p + value, text, length, insensitive)
+    if i == attr.value_length: return css_attribute_value(text, attr.value_length, p + value, length, op, insensitive)
     if attr.value_length > 4096: return false
     let decoded: [4097]char
     let decoded_length: i64 = html_decode_range(text, attr.value_length, 0, attr.value_length, &decoded[0], 4097)
-    return decoded_length == length and css_bytes_equal(p + value, &decoded[0], length, insensitive)
+    if decoded_length < 0: return false
+    return css_attribute_value(&decoded[0], decoded_length, p + value, length, op, insensitive)
+
+unsafe fn css_nth_number(p: ptr<char>, at: ptr<i64>, end: i64) -> i64:
+    let value: i64 = 0
+    let first: i64 = at[0]
+    while at[0] < end and p[at[0]] >= '0' and p[at[0]] <= '9':
+        value = value * 10 + p[at[0]] as i64 - 48
+        if value > 1000000: return -1
+        at[0] += 1
+    if at[0] == first: return -1
+    return value
+
+unsafe fn css_nth_matches(p: ptr<char>, start: i64, end: i64, ordinal: i64) -> bool:
+    let i: i64 = css_trivia(p, start, end)
+    if i < 0: return false
+    end = css_value_end(p, i, end)
+    if css_range_equal(p as string, i, end - i, "odd"): return ordinal == 0 or ordinal % 2 == 1
+    if css_range_equal(p as string, i, end - i, "even"): return ordinal == 0 or ordinal % 2 == 0
+    if i == end: return false
+    let sign: i64 = 1
+    if p[i] == '-' or p[i] == '+':
+        if p[i] == '-': sign = -1
+        i += 1
+    let first: i64 = i
+    let number: i64 = css_nth_number(p, &i, end)
+    if number < 0 and i != first: return false
+    if i == end: return number >= 0 and (ordinal == 0 or ordinal == number * sign)
+    if p[i] != 'n' and p[i] != 'N': return false
+    let step: i64 = max(1, number) * sign
+    if number == 0: step = 0
+    i = css_trivia(p, i + 1, end)
+    if i < 0: return false
+    let base: i64 = 0
+    if i < end:
+        if p[i] != '+' and p[i] != '-': return false
+        sign = 1
+        if p[i] == '-': sign = -1
+        i = css_trivia(p, i + 1, end)
+        if i < 0: return false
+        let offset: i64 = css_nth_number(p, &i, end)
+        if offset < 0 or i != end: return false
+        base = offset * sign
+    if ordinal == 0: return true
+    if step == 0: return ordinal == base
+    let delta: i64 = ordinal - base
+    return delta % step == 0 and delta / step >= 0
+
+# Find a separate `of` token, including forms such as `2 of.foo` and `2 of/**/.foo`.
+unsafe fn css_nth_of(p: ptr<char>, start: i64, end: i64) -> i64:
+    while start < end:
+        let next: i64 = css_trivia(p, start, end)
+        if next < 0: return end
+        if next > start and next + 2 <= end and css_range_equal(p as string, next, 2, "of"):
+            if next + 2 == end or not css_ident_byte(p[next + 2]): return next
+        start = next + 1
+    return end
+
+unsafe fn css_sibling_position(context: ptr<CssMatchContext>, node: ptr<HtmlNode>, reverse: bool, typed: bool, limit: i64) -> i64:
+    if context.sibling_order != (0 as ptr<CssSiblingOrder>):
+        if typed:
+            let index: i64 = ((node as i64) - (context.nodes as i64)) / sizeof(HtmlNode)
+            if index < 0 or index >= context.node_count: return -1
+            if reverse: return context.sibling_order[index].type_reverse
+            return context.sibling_order[index].type_index
+        let before: i64 = 0
+        if node.previous_element >= context.node_count: return -1
+        if node.previous_element >= 0: before = context.sibling_order[node.previous_element].index
+        if not reverse: return before + 1
+        if node.parent < 0 or node.parent >= context.node_count: return -1
+        let last: i64 = context.nodes[node.parent].last_child
+        if last < 0 or last >= context.node_count: return -1
+        if context.nodes[last].kind != HTML_ELEMENT: last = context.nodes[last].previous_element
+        if last < 0 or last >= context.node_count: return -1
+        return context.sibling_order[last].index - before
+    let neighbor: i64 = node.previous_element
+    if reverse: neighbor = node.next_sibling
+    let position: i64 = 1
+    # shortcut: callers without a position index only scan a bounded sibling range.
+    for visit in 0..8192:
+        if neighbor < 0: return position
+        if neighbor >= context.node_count: return -1
+        let sibling: ptr<HtmlNode> = &context.nodes[neighbor]
+        if sibling.kind == HTML_ELEMENT and (not typed or (node.name_length == sibling.name_length and css_bytes_equal(html_node_name(context.html_source, node), html_node_name(context.html_source, sibling), node.name_length, true))):
+            position += 1
+            if position == limit: return position
+        if reverse: neighbor = sibling.next_sibling
+        else: neighbor = sibling.previous_element
+    return -1
+
+unsafe fn css_logic_kind(source: string, start: i64, length: i64) -> i64:
+    if css_range_equal(source, start, length, "is"): return 1
+    if css_range_equal(source, start, length, "where"): return 2
+    if css_range_equal(source, start, length, "not"): return 3
+    if css_range_equal(source, start, length, "has"): return 4
+    return 0
+
+const CSS_LOGIC_NTH_FILTER: i64 = 5
+
+unsafe fn css_relative_match(context: ptr<CssMatchContext>, anchor: i64, parts: ptr<CssSelectorPart>, part: i64, count: i64, depth: i64, strict: bool, work: ptr<i64>) -> bool:
+    let nodes: ptr<HtmlNode> = context.nodes
+    let relation: char = parts[part].relation
+    let candidate: i64 = nodes[anchor].first_child
+    let limit: i64 = context.node_count
+    if relation == '+' or relation == '~': candidate = nodes[anchor].next_sibling
+    if relation == ' ' and candidate > anchor:
+        # The HTML tree stores each subtree as a contiguous preorder range.
+        let ancestor: i64 = anchor
+        while ancestor > 0:
+            let next: i64 = nodes[ancestor].next_sibling
+            if next > ancestor:
+                limit = min(limit, next)
+                break
+            let parent: i64 = nodes[ancestor].parent
+            if parent < 0 or parent >= ancestor: break
+            ancestor = parent
+    while candidate > anchor and candidate < limit:
+        if work[0] <= 0:
+            work[0] = -1
+            return false
+        if nodes[candidate].kind == HTML_ELEMENT:
+            if css_selector_part_matches(context, &parts[part], candidate, depth, strict, true, work):
+                if part + 1 == count or css_relative_match(context, candidate, parts, part + 1, count, depth, strict, work): return true
+            if relation == '+': return false
+        else: work[0] -= 1
+        if relation == ' ': candidate += 1
+        else:
+            let next: i64 = nodes[candidate].next_sibling
+            if next <= candidate: break
+            candidate = next
+    return false
+
+unsafe fn css_has_matches(p: ptr<char>, start: i64, end: i64, node: ptr<HtmlNode>, context: ptr<CssMatchContext>, depth: i64, strict: bool, work: ptr<i64>) -> bool:
+    let parts: [32]CssSelectorPart
+    let ends: [32]i64
+    let first: i64 = start
+    let arms: i64 = 0
+    for arm in 0..32:
+        let stop: i64 = start
+        if css_find_delimiter(p, &stop, end, ',', ',') < 0: return false
+        let count: i64 = css_read_parts(p, start, stop, &parts[0], true)
+        if not css_validate_compounds(p, &parts[0], count, depth + 1, strict, true, work): return false
+        ends[arm] = stop
+        arms += 1
+        if stop == end: break
+        start = stop + 1
+    if ends[arms - 1] != end: return false
+    if node == (0 as ptr<HtmlNode>): return true
+    let anchor: i64 = ((node as i64) - (context.nodes as i64)) / sizeof(HtmlNode)
+    if anchor < 0 or anchor >= context.node_count: return false
+    let limited: bool = false
+    start = first
+    for arm in 0..arms:
+        let count: i64 = css_read_parts(p, start, ends[arm], &parts[0], true)
+        # A large unsuccessful scan cannot consume the work reserved for other arms.
+        let allowance: i64 = work[0] / (arms - arm)
+        let remaining: i64 = allowance
+        let matched: bool = css_relative_match(context, anchor, &parts[0], 0, count, depth + 1, strict, &remaining)
+        work[0] -= allowance - max(0, remaining)
+        if matched: return true
+        if remaining < 0: limited = true
+        start = ends[arm] + 1
+    if limited: work[0] = -1  # An incomplete search must not become true inside :not().
+    return false
+
+unsafe fn css_logic_matches(source: string, start: i64, end: i64, kind: i64, node: ptr<HtmlNode>, context: ptr<CssMatchContext>, depth: i64, strict: bool, inside_has: bool, work: ptr<i64>) -> bool:
+    if depth >= 8 or end - start > 2048: return false
+    let p: ptr<char> = source as ptr<char>
+    if kind == 4:
+        if inside_has: return false
+        return css_has_matches(p, start, end, node, context, depth, strict, work)
+    let valid: i64 = 0
+    for arm in 0..32:
+        let stop: i64 = start
+        if css_find_delimiter(p, &stop, end, ',', ',') < 0: return false
+        let first: i64 = css_trivia(p, start, stop)
+        if first < 0: return false
+        let last: i64 = css_value_end(p, first, stop)
+        let supported: bool = first < last
+        if supported and (strict or kind == 3 or node == (0 as ptr<HtmlNode>)):
+            supported = css_validate_parts(p, first, last, depth + 1, strict, inside_has, false, work)
+            if work[0] < 0: return false
+        if supported:
+            valid += 1
+            if node != (0 as ptr<HtmlNode>):
+                let matched: bool = false
+                if css_compound_end(p, first, last) == last:
+                    matched = css_match_compound_depth(source, first, last - first, context.html_source, node, context.attributes, context, depth + 1, strict, inside_has, work)
+                else:
+                    let index: i64 = ((node as i64) - (context.nodes as i64)) / sizeof(HtmlNode)
+                    matched = css_match_tree_parts(context, first, last, index, depth + 1, strict, inside_has, work)
+                if work[0] < 0: return false
+                if matched: return kind != 3
+        elif strict or kind >= 3: return false
+        if stop == end:
+            if kind == 3: return valid > 0
+            # An empty forgiving list is valid, but never matches an element.
+            return node == (0 as ptr<HtmlNode>) and (valid > 0 or not strict)
+        start = stop + 1
+    return false
+
+unsafe fn css_nth_filtered(p: ptr<char>, start: i64, filter: i64, end: i64, node: ptr<HtmlNode>, context: ptr<CssMatchContext>, reverse: bool, depth: i64, strict: bool, inside_has: bool, work: ptr<i64>) -> bool:
+    if not css_nth_matches(p, start, filter, 0): return false
+    let list: i64 = filter + 2
+    let source: string = p as string
+    if not css_logic_matches(source, list, end, CSS_LOGIC_NTH_FILTER, 0 as ptr<HtmlNode>, context, depth, strict, inside_has, work): return false
+    if node == (0 as ptr<HtmlNode>): return true
+    let simple: i64 = css_trivia(p, list, end)
+    if simple >= 0 and simple < end and p[simple] == '*' and css_trivia(p, simple + 1, end) == end:
+        let ordinal: i64 = css_sibling_position(context, node, reverse, false, 0)
+        return ordinal > 0 and css_nth_matches(p, start, filter, ordinal)
+    if not css_logic_matches(source, list, end, 1, node, context, depth, false, inside_has, work): return false
+    let ordinal: i64 = 1
+    let neighbor: i64 = node.previous_element
+    if reverse: neighbor = node.next_sibling
+    while neighbor >= 0:
+        if work[0] <= 0:
+            work[0] = -1
+            return false
+        if neighbor >= context.node_count: return false
+        let sibling: ptr<HtmlNode> = &context.nodes[neighbor]
+        if sibling.kind == HTML_ELEMENT:
+            if css_logic_matches(source, list, end, 1, sibling, context, depth, false, inside_has, work): ordinal += 1
+            if work[0] < 0: return false
+        else: work[0] -= 1
+        let next: i64 = sibling.previous_element
+        if reverse: next = sibling.next_sibling
+        if next >= 0 and ((reverse and next <= neighbor) or (not reverse and next >= neighbor)): return false
+        neighbor = next
+    return css_nth_matches(p, start, filter, ordinal)
+
+unsafe fn css_pseudo_matches(p: ptr<char>, at: ptr<i64>, end: i64, node: ptr<HtmlNode>, context: ptr<CssMatchContext>, depth: i64, strict: bool, inside_has: bool, work: ptr<i64>) -> bool:
+    let start: i64 = at[0]
+    while at[0] < end and css_ident_byte(p[at[0]]): at[0] += 1
+    let name: i64 = at[0] - start
+    if name == 0 or (node != (0 as ptr<HtmlNode>) and context == (0 as ptr<CssMatchContext>)): return false
+    let source: string = p as string
+    if at[0] < end and p[at[0]] == '(':
+        let logic: i64 = css_logic_kind(source, start, name)
+        let first: i64 = at[0] + 1
+        at[0] = first
+        let close: i64 = css_find_delimiter(p, at, end, ')', ')')
+        if close < 0 or close == end: return false
+        at[0] += 1
+        if logic > 0: return css_logic_matches(source, first, close, logic, node, context, depth, strict, inside_has, work)
+        let reverse: bool = css_range_equal(source, start, name, "nth-last-child") or css_range_equal(source, start, name, "nth-last-of-type")
+        let typed: bool = css_range_equal(source, start, name, "nth-of-type") or css_range_equal(source, start, name, "nth-last-of-type")
+        if not reverse and not typed and not css_range_equal(source, start, name, "nth-child"): return false
+        if not typed:
+            let filter: i64 = css_nth_of(p, first, close)
+            if filter < close: return css_nth_filtered(p, first, filter, close, node, context, reverse, depth, strict, inside_has, work)
+        if node == (0 as ptr<HtmlNode>): return css_nth_matches(p, first, close, 0)
+        let ordinal: i64 = css_sibling_position(context, node, reverse, typed, 0)
+        return ordinal > 0 and css_nth_matches(p, first, close, ordinal)
+    if css_range_equal(source, start, name, "root"):
+        return node == (0 as ptr<HtmlNode>) or (node.parent == 0 and context.nodes[0].kind == HTML_DOCUMENT)
+    if css_range_equal(source, start, name, "empty"): return node == (0 as ptr<HtmlNode>) or node.first_child < 0
+    if css_range_equal(source, start, name, "link") or css_range_equal(source, start, name, "any-link"):
+        return node == (0 as ptr<HtmlNode>) or ((html_name_equal(context.html_source, node, "a") or html_name_equal(context.html_source, node, "area")) and css_find_html_attribute(context.html_source, node, context.attributes, "href") >= 0)
+    let typed: bool = css_range_equal(source, start, name, "first-of-type") or css_range_equal(source, start, name, "last-of-type") or css_range_equal(source, start, name, "only-of-type")
+    let first: bool = css_range_equal(source, start, name, "first-child") or css_range_equal(source, start, name, "first-of-type")
+    let last: bool = css_range_equal(source, start, name, "last-child") or css_range_equal(source, start, name, "last-of-type")
+    let only: bool = css_range_equal(source, start, name, "only-child") or css_range_equal(source, start, name, "only-of-type")
+    if not first and not last and not only: return false
+    if node == (0 as ptr<HtmlNode>): return true
+    if (first or only) and css_sibling_position(context, node, false, typed, 2) != 1: return false
+    if (last or only) and css_sibling_position(context, node, true, typed, 2) != 1: return false
+    return true
 
 # Matches compounds composed of a tag, classes, IDs and simple attribute selectors.
 unsafe fn css_selector_matches(source: string, selector: ptr<CssSelector>, html_source: string, node: ptr<HtmlNode>, attributes: ptr<HtmlAttribute>) -> bool:
     let source_length: i64 = __volt_strlen(source)
     if selector.start < 0 or selector.length < 0 or selector.start > source_length or selector.length > source_length - selector.start: return false
-    return css_match_compound(source, selector.start, selector.length, html_source, node, attributes)
+    return css_match_compound(source, selector.start, selector.length, html_source, node, attributes, 0 as ptr<CssMatchContext>)
 
-unsafe fn css_match_compound(source: string, start: i64, length: i64, html_source: string, node: ptr<HtmlNode>, attributes: ptr<HtmlAttribute>) -> bool:
-    if node.kind != HTML_ELEMENT: return false
+unsafe fn css_match_compound(source: string, start: i64, length: i64, html_source: string, node: ptr<HtmlNode>, attributes: ptr<HtmlAttribute>, context: ptr<CssMatchContext>) -> bool:
+    let work: i64 = 4096
+    return css_match_compound_depth(source, start, length, html_source, node, attributes, context, 0, false, false, &work)
+
+unsafe fn css_match_compound_depth(source: string, start: i64, length: i64, html_source: string, node: ptr<HtmlNode>, attributes: ptr<HtmlAttribute>, context: ptr<CssMatchContext>, depth: i64, strict: bool, inside_has: bool, work: ptr<i64>) -> bool:
+    # Nested selector lists share the outer match's budget, including backtracking.
+    if work[0] <= 0:
+        work[0] = -1
+        return false
+    work[0] -= 1
+    if node != (0 as ptr<HtmlNode>) and node.kind != HTML_ELEMENT: return false
     let p: ptr<char> = source as ptr<char>
     let end: i64 = start + length
     let at: i64 = start
     if at < end and p[at] == '*':
         at += 1
     elif at < end and css_ident_byte(p[at]):
+        if not css_ident_start(p, at, end): return false
         let tag_start: i64 = at
         while at < end and css_ident_byte(p[at]): at += 1
-        if not css_html_tag_equal(source, tag_start, at - tag_start, html_source, node): return false
+        if node != (0 as ptr<HtmlNode>) and not css_html_tag_equal(source, tag_start, at - tag_start, html_source, node): return false
     while at < end:
+        let comment: i64 = css_skip_comment(p, &at, end)
+        if comment < 0: return false
+        if comment > 0: continue
         let marker: char = p[at]
         at += 1
         if marker == '[':
@@ -481,10 +846,15 @@ unsafe fn css_match_compound(source: string, start: i64, length: i64, html_sourc
             if not css_attribute_matches(source, attribute, at, html_source, node, attributes): return false
             at += 1
             continue
+        if marker == ':':
+            if not css_pseudo_matches(p, &at, end, node, context, depth, strict, inside_has, work): return false
+            continue
         if marker != '.' and marker != '#': return false
         let name_start: i64 = at
+        if not css_ident_start(p, at, end): return false
         while at < end and css_ident_byte(p[at]): at += 1
         if at == name_start: return false
+        if node == (0 as ptr<HtmlNode>): continue
         let name_length: i64 = at - name_start
         if marker == '.':
             let class_index: i64 = css_find_html_attribute(html_source, node, attributes, "class")
@@ -496,9 +866,9 @@ unsafe fn css_match_compound(source: string, start: i64, length: i64, html_sourc
             if attr.value_length != name_length or not css_bytes_equal(p + name_start, (html_source as ptr<char>) + attr.value_start, name_length, false): return false
     return length > 0
 
-unsafe fn css_selector_part_matches(context: ptr<CssMatchContext>, part: ptr<CssSelectorPart>, node_index: i64) -> bool:
+unsafe fn css_selector_part_matches(context: ptr<CssMatchContext>, part: ptr<CssSelectorPart>, node_index: i64, depth: i64, strict: bool, inside_has: bool, work: ptr<i64>) -> bool:
     if node_index < 0 or node_index >= context.node_count: return false
-    return css_match_compound(context.css_source, part.start, part.length, context.html_source, &context.nodes[node_index], context.attributes)
+    return css_match_compound_depth(context.css_source, part.start, part.length, context.html_source, &context.nodes[node_index], context.attributes, context, depth, strict, inside_has, work)
 
 # Supports descendants, direct children and previous element siblings.
 unsafe fn css_selector_matches_tree(context: ptr<CssMatchContext>) -> bool:
@@ -513,51 +883,72 @@ unsafe fn css_selector_step(context: ptr<CssMatchContext>, node: i64, relation: 
 unsafe fn css_selector_matches_tree_range(context: ptr<CssMatchContext>, source_length: i64) -> bool:
     if context.node_count < 1 or context.node_index < 0 or context.node_index >= context.node_count: return false
     if context.selector.start < 0 or context.selector.length < 1 or context.selector.start > source_length or context.selector.length > source_length - context.selector.start: return false
-    let p: ptr<char> = context.css_source as ptr<char>
+    let work: i64 = 4096
+    return css_match_tree_parts(context, context.selector.start, context.selector.start + context.selector.length, context.node_index, 0, false, false, &work)
+
+unsafe fn css_match_tree_parts(context: ptr<CssMatchContext>, start: i64, end: i64, index: i64, depth: i64, strict: bool, inside_has: bool, work: ptr<i64>) -> bool:
     let parts: [32]CssSelectorPart
-    let count: i64 = 0
-    let position: i64 = context.selector.start
-    let end: i64 = context.selector.start + context.selector.length
-    let relation: char = ' '
-    while position < end:
-        css_skip_space(p, &position, end)
-        if position >= end: break
-        if css_combinator(p[position]):
-            if count == 0: return false
-            relation = p[position]
-            position += 1
-            css_skip_space(p, &position, end)
-            if position >= end: return false
-        if count >= 32: return false
-        let start: i64 = position
-        position = css_compound_end(p, position, end)
-        if position <= start: return false
-        parts[count] = CssSelectorPart(start, position - start, relation)
-        count += 1
-        relation = ' '
-    if count == 0: return false
+    let count: i64 = css_read_parts(context.css_source as ptr<char>, start, end, &parts[0], false)
+    if count < 1: return false
     let part: i64 = count - 1
-    if not css_selector_part_matches(context, &parts[part], context.node_index): return false
+    if not css_selector_part_matches(context, &parts[part], index, depth, strict, inside_has, work): return false
     if part == 0: return true
     let choices: [32]i64
     part -= 1
-    choices[part] = css_selector_step(context, context.node_index, parts[part + 1].relation)
-    # shortcut: cap candidate visits until selector matching has a shared work budget.
-    let visits: i64 = 0
-    while part < count - 1 and visits < 1024:
+    choices[part] = css_selector_step(context, index, parts[part + 1].relation)
+    while part < count - 1 and work[0] >= 0:
         let candidate: i64 = choices[part]
         if candidate < 0:
             part += 1
             continue
-        visits += 1
-        relation = parts[part + 1].relation
+        let relation: char = parts[part + 1].relation
         choices[part] = -1
         if relation == ' ' or relation == '~': choices[part] = css_selector_step(context, candidate, relation)
-        if not css_selector_part_matches(context, &parts[part], candidate): continue
+        if not css_selector_part_matches(context, &parts[part], candidate, depth, strict, inside_has, work): continue
         if part == 0: return true
         part -= 1
         choices[part] = css_selector_step(context, candidate, parts[part + 1].relation)
     return false
+
+unsafe fn css_read_parts(p: ptr<char>, position: i64, end: i64, parts: ptr<CssSelectorPart>, relative: bool) -> i64:
+    let count: i64 = 0
+    let relation: char = ' '
+    while position < end:
+        position = css_trivia(p, position, end)
+        if position < 0: return -1
+        if position >= end: break
+        if css_combinator(p[position]):
+            if count == 0 and not relative: return -1
+            relation = p[position]
+            position += 1
+            position = css_trivia(p, position, end)
+            if position < 0 or position >= end: return -1
+        if count >= 32: return -1
+        let start: i64 = position
+        position = css_compound_end(p, position, end)
+        if position <= start: return -1
+        parts[count] = CssSelectorPart(start, position - start, relation)
+        count += 1
+        relation = ' '
+    return count
+
+unsafe fn css_validate_compounds(p: ptr<char>, parts: ptr<CssSelectorPart>, count: i64, depth: i64, strict: bool, inside_has: bool, work: ptr<i64>) -> bool:
+    if count < 1: return false
+    for i in 0..count:
+        if not css_match_compound_depth(p as string, parts[i].start, parts[i].length, "", 0 as ptr<HtmlNode>, 0 as ptr<HtmlAttribute>, 0 as ptr<CssMatchContext>, depth, strict, inside_has, work): return false
+    return true
+
+unsafe fn css_validate_parts(p: ptr<char>, start: i64, end: i64, depth: i64, strict: bool, inside_has: bool, relative: bool, work: ptr<i64>) -> bool:
+    let parts: [32]CssSelectorPart
+    return css_validate_compounds(p, &parts[0], css_read_parts(p, start, end, &parts[0], relative), depth, strict, inside_has, work)
+
+unsafe fn css_selector_supported(p: ptr<char>, start: i64, end: i64) -> bool:
+    let work: i64 = 1024
+    return css_validate_parts(p, start, end, 0, true, false, false, &work) and css_specificity_range(p, start, end) >= 0
+
+unsafe fn css_selector_valid(p: ptr<char>, start: i64, end: i64) -> bool:
+    let work: i64 = 1024
+    return css_validate_parts(p, start, end, 0, false, false, false, &work)
 
 unsafe fn css_selector_specificity(source: string, selector: ptr<CssSelector>) -> i64:
     let length: i64 = __volt_strlen(source)
@@ -565,6 +956,31 @@ unsafe fn css_selector_specificity(source: string, selector: ptr<CssSelector>) -
     return css_specificity_range(source as ptr<char>, selector.start, selector.start + selector.length)
 
 unsafe fn css_specificity_range(p: ptr<char>, start: i64, end: i64) -> i64:
+    return css_specificity_depth(p, start, end, 0, false)
+
+unsafe fn css_logic_specificity(p: ptr<char>, start: i64, end: i64, kind: i64, depth: i64, inside_has: bool) -> i64:
+    if depth >= 8 or end - start > 2048: return -1
+    if kind == 4 and inside_has: return -1
+    let relative: bool = kind == 4
+    let best: i64 = 0
+    let work: i64 = 1024
+    for arm in 0..32:
+        let stop: i64 = start
+        if css_find_delimiter(p, &stop, end, ',', ',') < 0: return -1
+        let first: i64 = css_trivia(p, start, stop)
+        if first < 0: return -1
+        let last: i64 = css_value_end(p, first, stop)
+        let supported: bool = first < last and css_validate_parts(p, first, last, depth + 1, false, inside_has or relative, relative, &work)
+        if work < 0: return -1
+        if supported: best = max(best, css_specificity_depth(p, first, last, depth + 1, inside_has or relative))
+        elif kind >= 3: return -1
+        if stop == end:
+            if kind == 2: return 0
+            return best
+        start = stop + 1
+    return -1
+
+unsafe fn css_specificity_depth(p: ptr<char>, start: i64, end: i64, depth: i64, inside_has: bool) -> i64:
     let at: i64 = start
     let ids: i64 = 0
     let classes: i64 = 0
@@ -572,11 +988,41 @@ unsafe fn css_specificity_range(p: ptr<char>, start: i64, end: i64) -> i64:
     let compound_start: bool = true
     let type_seen: bool = false
     while at < end:
+        let comment: i64 = css_skip_comment(p, &at, end)
+        if comment < 0: return -1
+        if comment > 0: continue
         if p[at] == '[':
             at += 1
             if css_find_delimiter(p, &at, end, ']', ']') < 0 or at == end: return -1
             classes += 1
             compound_start = false
+        elif p[at] == ':':
+            let name: i64 = at + 1
+            at = name
+            while at < end and css_ident_byte(p[at]): at += 1
+            if at == name: return -1
+            let kind: i64 = css_logic_kind(p as string, name, at - name)
+            let score: i64 = 1000
+            if at < end and p[at] == '(':
+                let child_index: bool = css_range_equal(p as string, name, at - name, "nth-child") or css_range_equal(p as string, name, at - name, "nth-last-child")
+                at += 1
+                let first: i64 = at
+                if css_find_delimiter(p, &at, end, ')', ')') < 0 or at == end: return -1
+                if kind > 0: score = css_logic_specificity(p, first, at, kind, depth, inside_has)
+                elif child_index:
+                    let filter: i64 = css_nth_of(p, first, at)
+                    if filter < at:
+                        if not css_nth_matches(p, first, filter, 0): return -1
+                        let extra: i64 = css_logic_specificity(p, filter + 2, at, CSS_LOGIC_NTH_FILTER, depth, inside_has)
+                        if extra < 0: return -1
+                        score += extra
+                at += 1
+            if score < 0: return -1
+            ids += score / 1000000
+            classes += (score / 1000) % 1000
+            tags += score % 1000
+            compound_start = false
+            continue
         elif css_space(p[at]) or css_combinator(p[at]):
             compound_start = true
             type_seen = false
@@ -595,15 +1041,21 @@ unsafe fn css_specificity_range(p: ptr<char>, start: i64, end: i64) -> i64:
 unsafe fn css_cascade_property(context: ptr<CssCascadeContext>, property: string) -> Result<i64, i32>:
     return css_cascade_supported(context, property, false, __volt_strlen(context.css_source))
 
+fn css_rule_priority(layer_order: i64, specificity: i64, important: bool) -> i64:
+    let order: i64 = layer_order
+    if order == 0: order = CSS_LAYER_LIMIT + 1
+    if important: order = CSS_LAYER_LIMIT + 1 - order
+    return order * CSS_SPECIFICITY_STRIDE + specificity
+
 unsafe fn css_cascade_supported(context: ptr<CssCascadeContext>, property: string, skip_unsupported: bool, css_length: i64) -> Result<i64, i32>:
     if context.rule_count < 0 or context.rule_count > 1024 or context.selector_count < 0 or context.selector_count > 4096 or context.declaration_count < 0 or context.declaration_count > 8192: return Err(22 as i32)
     if context.node_count < 1 or context.node_index < 0 or context.node_index >= context.node_count: return Err(22 as i32)
     let winner: i64 = -1
-    let winner_important: bool = false
-    let winner_specificity: i64 = -1
+    let winner_priority: i64 = -1
     let rule_index: i64 = 0
     while rule_index < context.rule_count:
         let rule: ptr<CssRule> = &context.rules[rule_index]
+        if rule.layer_order < 0 or rule.layer_order > CSS_LAYER_LIMIT: return Err(22 as i32)
         if rule.selector_start < 0 or rule.selector_count < 0 or rule.selector_start > context.selector_count or rule.selector_count > context.selector_count - rule.selector_start: return Err(22 as i32)
         let matched_specificity: i64 = -1
         let selector_offset: i64 = 0
@@ -611,12 +1063,18 @@ unsafe fn css_cascade_supported(context: ptr<CssCascadeContext>, property: strin
             let selector_index: i64 = rule.selector_start + selector_offset
             let selector: ptr<CssSelector> = &context.selectors[selector_index]
             if selector.owner != rule_index: return Err(22 as i32)
-            let match_context: CssMatchContext = CssMatchContext(context.css_source, selector, context.html_source, context.nodes, context.attributes, context.node_count, context.node_index)
+            let match_context: CssMatchContext = CssMatchContext(context.css_source, selector, context.html_source, context.nodes, context.attributes, context.node_count, context.node_index, 0 as ptr<CssSiblingOrder>)
             if css_selector_matches_tree_range(&match_context, css_length):
                 let specificity: i64 = css_specificity_range(context.css_source as ptr<char>, selector.start, selector.start + selector.length)
                 if specificity < 0: return Err(22 as i32)
                 if specificity > matched_specificity: matched_specificity = specificity
             selector_offset += 1
+        if matched_specificity >= 0 and rule.selector_count > 1:
+            for i in rule.selector_start..rule.selector_start + rule.selector_count:
+                let selector: ptr<CssSelector> = &context.selectors[i]
+                if selector.start < 0 or selector.length < 1 or selector.start > css_length or selector.length > css_length - selector.start or not css_selector_valid(context.css_source as ptr<char>, selector.start, selector.start + selector.length):
+                    matched_specificity = -1
+                    break
         if matched_specificity >= 0:
             if rule.declaration_start < 0 or rule.declaration_count < 0 or rule.declaration_start > context.declaration_count or rule.declaration_count > context.declaration_count - rule.declaration_start: return Err(22 as i32)
             let declaration_offset: i64 = 0
@@ -624,16 +1082,13 @@ unsafe fn css_cascade_supported(context: ptr<CssCascadeContext>, property: strin
                 let declaration_index: i64 = rule.declaration_start + declaration_offset
                 let declaration: ptr<CssDeclaration> = &context.declarations[declaration_index]
                 if declaration.owner != rule_index: return Err(22 as i32)
-                if declaration.property_start < 0 or declaration.property_length < 1 or declaration.value_start < 0 or declaration.value_length < 1 or declaration.property_start > css_length or declaration.property_length > css_length - declaration.property_start or declaration.value_start > css_length or declaration.value_length > css_length - declaration.value_start: return Err(22 as i32)
+                if declaration.property_start < 0 or declaration.property_length < 1 or declaration.value_start < 0 or declaration.value_length < 0 or declaration.property_start > css_length or declaration.property_length > css_length - declaration.property_start or declaration.value_start > css_length or declaration.value_length > css_length - declaration.value_start: return Err(22 as i32)
                 if css_matches_property(context.css_source, declaration, property, skip_unsupported) and (not skip_unsupported or css_supported_value(context.css_source, declaration, property)):
-                    let same_importance: bool = declaration.important and winner_important or not declaration.important and not winner_important
-                    let wins: bool = winner == -1 or declaration.important and not winner_important
-                    if same_importance and matched_specificity > winner_specificity: wins = true
-                    if same_importance and matched_specificity == winner_specificity and declaration_index > winner: wins = true
-                    if wins:
+                    let priority: i64 = css_rule_priority(rule.layer_order, matched_specificity, declaration.important)
+                    if declaration.important: priority += CSS_CASCADE_TIER_STRIDE
+                    if priority > winner_priority or (priority == winner_priority and declaration_index > winner):
                         winner = declaration_index
-                        winner_important = declaration.important
-                        winner_specificity = matched_specificity
+                        winner_priority = priority
                 declaration_offset += 1
         rule_index += 1
     return Ok(winner)
@@ -789,6 +1244,8 @@ unsafe fn css_emit_word(context: ptr<CssLayoutContext>, cursor: ptr<CssFlowCurso
     if cursor.pending_space and cursor.occupied:
         context.text_bytes[context.text_length] = ' '
         context.fragments[context.fragment_count].node_index = node_index
+        context.fragments[context.fragment_count].pseudo = 0
+        context.fragments[context.fragment_count].paint_after = 0
         context.fragments[context.fragment_count].byte_start = context.text_length
         context.fragments[context.fragment_count].byte_length = 1
         context.fragments[context.fragment_count].x = cursor.x
@@ -809,6 +1266,8 @@ unsafe fn css_emit_word(context: ptr<CssLayoutContext>, cursor: ptr<CssFlowCurso
         context.text_bytes[context.text_length + i] = decoded[start + i]
         i += 1
     context.fragments[context.fragment_count].node_index = node_index
+    context.fragments[context.fragment_count].pseudo = 0
+    context.fragments[context.fragment_count].paint_after = 0
     context.fragments[context.fragment_count].byte_start = context.text_length
     context.fragments[context.fragment_count].byte_length = length
     context.fragments[context.fragment_count].x = cursor.x
@@ -1107,7 +1566,15 @@ unsafe fn css_parse(source: string, buffers: ptr<CssBuffers>) -> i64:
     let length: i64 = __volt_strlen(source)
     if length > CSS_STYLESHEET_LIMIT: return -7
     let counts: CssParseCounts
-    return css_parse_range(source as ptr<char>, 0, length, buffers, &counts, false)
+    let layers: Buffer<CssLayer>
+    defer buffer_free(&layers)
+    let disabled: fnptr<(ptr<char>, i64, i64) -> i64>
+    let p: ptr<char> = source as ptr<char>
+    let count: i64 = css_parse_range(p, 0, length, buffers, &counts, false, disabled, &layers, css_all_media(), 0 as ptr<Buffer<CssKeyframesRange>>)
+    if count >= 0:
+        let ranks: [1025]i64
+        css_rank_layers(p, &layers, 0, 0, buffers.rules, count, &ranks[0])
+    return count
 
 struct CssParseCounts:
     rule_count: i64
@@ -1117,92 +1584,373 @@ struct CssParseCounts:
 struct CssMediaRange:
     min_width: i64
     max_width: i64
+    min_height: i64
+    max_height: i64
+    orientation: i64  # 1: landscape, 2: portrait, 3: contradictory nested conditions.
 
-# shortcut: support screen/all and conjunctions of min/max-width in px until a media-query parser is available.
+fn css_all_media() -> CssMediaRange:
+    return CssMediaRange(0, 100000, 0, 100000, 0)
+
+fn css_media_matches(bounds: CssMediaRange, width: i64, height: i64) -> bool:
+    if width < bounds.min_width or width > bounds.max_width or height < bounds.min_height or height > bounds.max_height: return false
+    if bounds.orientation == 1: return width > height
+    if bounds.orientation == 2: return width <= height
+    return bounds.orientation == 0
+
+struct CssGroup:
+    end: i64
+    bounds: CssMediaRange
+    layer: i64
+
+const CSS_KEYFRAMES_LIMIT: i64 = 64
+
+struct CssKeyframesRange:
+    name_start: i64
+    opening: i64
+    close: i64
+    bounds: CssMediaRange
+    layer: i64
+
+# Keep layer occurrences in source order so conditional ones can be filtered before ranking.
+struct CssLayer:
+    parent: i64
+    start: i64
+    length: i64
+    bounds: CssMediaRange
+
+unsafe fn css_layer_record(layers: ptr<Buffer<CssLayer>>, parent: i64, start: i64, length: i64, bounds: CssMediaRange) -> i64:
+    let count: i64 = buffer_len(layers)
+    if count >= CSS_LAYER_LIMIT: return -7
+    let status: i64 = buffer_push(layers, CssLayer(parent, start, length, bounds))
+    if status < 0: return status
+    return count + 1
+
+unsafe fn css_layer_prelude(p: ptr<char>, start: i64, end: i64, parent: i64, block: bool, bounds: CssMediaRange, layers: ptr<Buffer<CssLayer>>) -> i64:
+    start = css_trivia(p, start, end)
+    if start < 0: return -22
+    let depth: i64 = 0
+    let ancestor: i64 = parent
+    while ancestor > 0:
+        depth += 1
+        ancestor = buffer_data(layers)[ancestor - 1].parent
+    if start == end:
+        if not block or depth == CSS_LAYER_DEPTH: return -22
+        return css_layer_record(layers, parent, start, 0, bounds)
+    # Validate the full list before recording any prefixes. CSS escapes are not supported here.
+    for pass in 0..2:
+        let at: i64 = start
+        let owner: i64 = parent
+        let nesting: i64 = depth
+        while true:
+            if nesting == CSS_LAYER_DEPTH or not css_ident_start(p, at, end): return -22
+            let name: i64 = at
+            while at < end and css_ident_byte(p[at]): at += 1
+            let length: i64 = at - name
+            let source: string = p as string
+            if css_range_equal(source, name, length, "initial") or css_range_equal(source, name, length, "inherit") or css_range_equal(source, name, length, "unset") or css_range_equal(source, name, length, "revert") or css_range_equal(source, name, length, "revert-layer"): return -22
+            if pass == 1:
+                owner = css_layer_record(layers, owner, name, length, bounds)
+                if owner < 0: return owner
+            while css_skip_comment(p, &at, end) > 0: continue
+            if at < end and p[at] == '.':
+                at += 1
+                while css_skip_comment(p, &at, end) > 0: continue
+                nesting += 1
+                continue
+            at = css_trivia(p, at, end)
+            if at == end:
+                if pass == 1: return owner
+                break
+            if at < 0 or block or p[at] != ',': return -22
+            at = css_trivia(p, at + 1, end)
+            if at < 0: return -22
+            nesting = depth
+            owner = parent
+    return -22
+
+struct CssLayerOrder:
+    owner: i64
+    first_child: i64
+    next: i64
+    rank: i64
+
+# Normal declarations directly in a layer come after all its nested layers.
+unsafe fn css_layer_postorder(order: ptr<CssLayerOrder>, id: i64, rank: i64) -> i64:
+    let child: i64 = order[id].first_child
+    while child > 0:
+        rank = css_layer_postorder(order, child, rank)
+        child = order[child].next
+    order[id].rank = rank
+    return rank + 1
+
+unsafe fn css_rank_layers(p: ptr<char>, layers: ptr<Buffer<CssLayer>>, width: i64, height: i64, rules: ptr<CssRule>, rule_count: i64, ranks: ptr<i64>):
+    let count: i64 = buffer_len(layers)
+    if count == 0: return
+    let events: ptr<CssLayer> = buffer_data(layers)
+    let order: [1025]CssLayerOrder  # CSS_LAYER_LIMIT plus the unlayered root.
+    for i in 1..count + 1:
+        let event: ptr<CssLayer> = &events[i - 1]
+        if not css_media_matches(event.bounds, width, height): continue
+        let parent: i64 = order[event.parent].owner
+        let sibling: ptr<i64> = &order[parent].first_child
+        while sibling[0] > 0:
+            let previous: ptr<CssLayer> = &events[sibling[0] - 1]
+            if event.length > 0 and event.length == previous.length and css_bytes_equal(p + event.start, p + previous.start, event.length, false): break
+            sibling = &order[sibling[0]].next
+        if sibling[0] == 0: sibling[0] = i
+        order[i].owner = sibling[0]
+    css_layer_postorder(&order[0], 0, 1)
+    for i in 1..count + 1:
+        if order[i].owner > 0: ranks[i] = order[order[i].owner].rank
+    for i in 0..rule_count:
+        rules[i].layer_order = ranks[rules[i].layer]
+
+const CSS_MEDIA_WIDTH: i64 = -1
+const CSS_MEDIA_HEIGHT: i64 = -2
+const CSS_MEDIA_BAD: i64 = -3
+
+# Nonnegative terms pack the whole pixels and whether the fraction is nonzero.
+# That preserves strict and inclusive comparisons on the integer viewport grid.
+unsafe fn css_media_term(p: ptr<char>, at: ptr<i64>, end: i64) -> i64:
+    let start: i64 = at[0]
+    if css_ident_start(p, start, end):
+        while at[0] < end and css_ident_byte(p[at[0]]): at[0] += 1
+        if css_range_equal(p as string, start, at[0] - start, "width"): return CSS_MEDIA_WIDTH
+        if css_range_equal(p as string, start, at[0] - start, "height"): return CSS_MEDIA_HEIGHT
+        return CSS_MEDIA_BAD
+    let value: i64 = 0
+    while at[0] < end and p[at[0]] >= '0' and p[at[0]] <= '9':
+        value = value * 10 + p[at[0]] as i64 - 48
+        if value > 100000: return CSS_MEDIA_BAD
+        at[0] += 1
+    let fractional: bool = false
+    if at[0] < end and p[at[0]] == '.':
+        at[0] += 1
+        let digits: i64 = at[0]
+        while at[0] < end and p[at[0]] >= '0' and p[at[0]] <= '9':
+            if p[at[0]] != '0': fractional = true
+            at[0] += 1
+        if at[0] == digits: return CSS_MEDIA_BAD
+    if at[0] == start: return CSS_MEDIA_BAD
+    if at[0] + 2 <= end and css_range_equal(p as string, at[0], 2, "px"): at[0] += 2
+    elif value != 0 or fractional: return CSS_MEDIA_BAD
+    if fractional: return value * 2 + 1
+    return value * 2
+
+# Operator sign indicates its direction; magnitude two means a strict inequality.
+unsafe fn css_media_operator(p: ptr<char>, at: ptr<i64>, end: i64) -> i64:
+    if at[0] >= end: return 3
+    let token: char = p[at[0]]
+    if token != '<' and token != '>' and token != '=': return 3
+    at[0] += 1
+    if token == '=': return 0
+    let sign: i64 = 1
+    if token == '<': sign = -1
+    if at[0] < end and p[at[0]] == '=':
+        at[0] += 1
+        return sign
+    return sign * 2
+
+unsafe fn css_media_compare(bounds: ptr<CssMediaRange>, left: i64, op: i64, right: i64) -> bool:
+    if left >= 0:
+        if right >= 0: return false
+        return css_media_compare(bounds, right, 0 - op, left)
+    if right < 0 or left == CSS_MEDIA_BAD: return false
+    let value: i64 = right / 2
+    let fraction: bool = right % 2 != 0
+    let lower: i64 = value
+    let upper: i64 = value
+    if fraction or op == 2: lower += 1
+    if not fraction and op == -2: upper -= 1
+    if left == CSS_MEDIA_WIDTH:
+        if op >= 0: bounds.min_width = max(bounds.min_width, lower)
+        if op <= 0: bounds.max_width = min(bounds.max_width, upper)
+    else:
+        if op >= 0: bounds.min_height = max(bounds.min_height, lower)
+        if op <= 0: bounds.max_height = min(bounds.max_height, upper)
+    return true
+
+unsafe fn css_media_feature(p: ptr<char>, start: i64, end: i64, bounds: ptr<CssMediaRange>) -> bool:
+    start = css_trivia(p, start, end)
+    if start < 0 or start == end: return false
+    let source: string = p as string
+    let name: i64 = start
+    while name < end and css_ident_byte(p[name]): name += 1
+    let at: i64 = css_trivia(p, name, end)
+    if at < 0: return false
+    if name > start and at < end and p[at] == ':':
+        let length: i64 = name - start
+        at = css_trivia(p, at + 1, end)
+        if at < 0 or at == end: return false
+        if css_range_equal(source, start, length, "orientation"):
+            let stop: i64 = at
+            while stop < end and css_ident_byte(p[stop]): stop += 1
+            if css_trivia(p, stop, end) != end: return false
+            if css_range_equal(source, at, stop - at, "landscape"): bounds.orientation |= 1
+            elif css_range_equal(source, at, stop - at, "portrait"): bounds.orientation |= 2
+            else: return false
+            return true
+        let axis: i64 = CSS_MEDIA_WIDTH
+        let op: i64 = 0
+        if css_range_equal(source, start, length, "min-width"): op = 1
+        elif css_range_equal(source, start, length, "max-width"): op = -1
+        elif css_range_equal(source, start, length, "min-height"):
+            axis = CSS_MEDIA_HEIGHT
+            op = 1
+        elif css_range_equal(source, start, length, "max-height"):
+            axis = CSS_MEDIA_HEIGHT
+            op = -1
+        elif css_range_equal(source, start, length, "height"): axis = CSS_MEDIA_HEIGHT
+        elif not css_range_equal(source, start, length, "width"): return false
+        let value: i64 = css_media_term(p, &at, end)
+        return value >= 0 and css_trivia(p, at, end) == end and css_media_compare(bounds, axis, op, value)
+    at = start
+    let left: i64 = css_media_term(p, &at, end)
+    if left == CSS_MEDIA_BAD: return false
+    at = css_trivia(p, at, end)
+    if at < 0: return false
+    if at == end: return left < 0 and css_media_compare(bounds, left, 2, 0)
+    let op: i64 = css_media_operator(p, &at, end)
+    if op == 3: return false
+    at = css_trivia(p, at, end)
+    if at < 0: return false
+    let right: i64 = css_media_term(p, &at, end)
+    if right == CSS_MEDIA_BAD or not css_media_compare(bounds, left, op, right): return false
+    at = css_trivia(p, at, end)
+    if at < 0: return false
+    if at == end: return true
+    let second: i64 = css_media_operator(p, &at, end)
+    if left < 0 or right >= 0 or second == 3 or op * second <= 0: return false
+    at = css_trivia(p, at, end)
+    if at < 0: return false
+    let last: i64 = css_media_term(p, &at, end)
+    return last >= 0 and css_trivia(p, at, end) == end and css_media_compare(bounds, right, second, last)
+
+# shortcut: support conjunctions of viewport features, not disjunctions or negation.
 unsafe fn css_media_range(p: ptr<char>, start: i64, end: i64, bounds: ptr<CssMediaRange>) -> bool:
-    let i: i64 = css_trim_start(p, start, end)
+    let i: i64 = css_trivia(p, start, end)
+    if i == end: return true
     let first: bool = true
-    while i < end:
+    while i >= 0 and i < end:
         if not first:
             let keyword: i64 = i
-            while i < end and not css_space(p[i]) and p[i] != '(': i += 1
+            while i < end and css_ident_byte(p[i]): i += 1
             if not css_range_equal(p as string, keyword, i - keyword, "and"): return false
-            i = css_trim_start(p, i, end)
-            if i >= end or p[i] != '(': return false
+            let next: i64 = css_trivia(p, i, end)
+            if next <= i or next >= end or p[next] != '(': return false
+            i = next
         if p[i] != '(':
             let kind: i64 = i
-            while i < end and not css_space(p[i]): i += 1
+            while i < end and css_ident_byte(p[i]): i += 1
+            if css_range_equal(p as string, kind, i - kind, "not"):
+                # Negation of a bare type does not need a complement of the viewport range.
+                kind = css_trivia(p, i, end)
+                if kind <= i or not css_ident_start(p, kind, end): return false
+                i = kind
+                while i < end and css_ident_byte(p[i]): i += 1
+                let name: i64 = i - kind
+                let source: string = p as string
+                if css_range_equal(source, kind, name, "and") or css_range_equal(source, kind, name, "or") or css_range_equal(source, kind, name, "only") or css_range_equal(source, kind, name, "not"): return false
+                return css_trivia(p, i, end) == end and not css_range_equal(source, kind, name, "screen") and not css_range_equal(source, kind, name, "all")
+            if css_range_equal(p as string, kind, i - kind, "only"):
+                kind = css_trivia(p, i, end)
+                if kind <= i or kind == end: return false
+                i = kind
+                while i < end and css_ident_byte(p[i]): i += 1
             if not css_range_equal(p as string, kind, i - kind, "screen") and not css_range_equal(p as string, kind, i - kind, "all"): return false
         else:
-            i = css_trim_start(p, i + 1, end)
-            let key: i64 = i
-            while i < end and p[i] != ':' and p[i] != ')': i += 1
-            if i == end or p[i] != ':': return false
-            let key_end: i64 = css_trim_end(p, key, i)
-            let minimum: bool = css_range_equal(p as string, key, key_end - key, "min-width")
-            if not minimum and not css_range_equal(p as string, key, key_end - key, "max-width"): return false
-            i = css_trim_start(p, i + 1, end)
-            let digits: i64 = i
-            let pixels: i64 = 0
-            while i < end and p[i] >= '0' and p[i] <= '9':
-                pixels = pixels * 10 + (p[i] as i64 - 48)
-                if pixels > 100000: return false
-                i += 1
-            if i == digits or i + 2 > end or not css_range_equal(p as string, i, 2, "px"): return false
-            i = css_trim_start(p, i + 2, end)
-            if i == end or p[i] != ')': return false
-            if minimum: bounds.min_width = max(bounds.min_width, pixels)
-            else: bounds.max_width = min(bounds.max_width, pixels)
+            let first_token: i64 = i + 1
+            i = first_token
+            if css_find_delimiter(p, &i, end, ')', ')') < 0 or i == end: return false
+            if not css_media_feature(p, first_token, i, bounds): return false
             i += 1
-        i = css_trim_start(p, i, end)
+        i = css_trivia(p, i, end)
         first = false
-    return not first
+    return i == end and not first
 
-unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<CssBuffers>, counts: ptr<CssParseCounts>, media: bool) -> i64:
+unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<CssBuffers>, counts: ptr<CssParseCounts>, conditions: bool, supports: fnptr<(ptr<char>, i64, i64) -> i64>, layers: ptr<Buffer<CssLayer>>, bounds: CssMediaRange, keyframes: ptr<Buffer<CssKeyframesRange>>) -> i64:
     let position: i64 = start
     let rule_count: i64 = counts.rule_count
     let selector_count: i64 = counts.selector_count
     let declaration_count: i64 = counts.declaration_count
     let end: i64 = length
-    let media_end: i64 = -1
-    let bounds: CssMediaRange = CssMediaRange(0, 100000)
-    while position < end or media_end >= 0:
+    let groups: [8]CssGroup
+    let depth: i64 = 0
+    let layer: i64 = 0
+    while position < end or depth > 0:
         css_skip_space(p, &position, end)
         if position >= end:
-            if media_end < 0: break
-            position = media_end + 1
-            media_end = -1
-            end = length
-            bounds = CssMediaRange(0, 100000)
+            if depth == 0: break
+            position = end + 1
+            depth -= 1
+            end = groups[depth].end
+            bounds = groups[depth].bounds
+            layer = groups[depth].layer
             continue
         let comment: i64 = css_skip_comment(p, &position, end)
-        if comment < 0: return css_parse_tail(rule_count)
+        if comment < 0:
+            if depth == 0: return css_parse_tail(rule_count)
+            position = end
+            continue
         if comment > 0: continue
         if p[position] == '@':
             let prefix: i64 = position + 1
+            let name: i64 = prefix
+            while name < end and css_ident_byte(p[name]): name += 1
             let boundary: i64 = css_find_delimiter(p, &position, end, ';', '{')
-            if boundary < 0: return css_parse_tail(rule_count)
-            if boundary == end: break
-            if p[boundary] == '{':
+            if boundary < 0:
+                if depth == 0: return css_parse_tail(rule_count)
+                position = end
+                continue
+            let block: bool = boundary < end and p[boundary] == '{'
+            let close: i64 = boundary
+            if block:
                 position += 1
-                let close: i64 = css_find_delimiter(p, &position, end, '}', '}')
-                if close < 0 or close == end: return css_parse_tail(rule_count)
-                if media and media_end < 0 and boundary > prefix + 5 and css_range_equal(p as string, prefix, 5, "media") and (css_space(p[prefix + 5]) or p[prefix + 5] == '('):
-                    let query: CssMediaRange = CssMediaRange(0, 100000)
-                    if css_media_range(p, prefix + 5, boundary, &query):
-                        bounds = query
-                        end = close
-                        media_end = close
-                        position = boundary + 1
-                        continue
-            position += 1
+                close = css_find_delimiter(p, &position, end, '}', '}')
+                if close < 0 or close == end:
+                    if depth == 0: return css_parse_tail(rule_count)
+                    position = end
+                    continue
+                if keyframes != (0 as ptr<Buffer<CssKeyframesRange>>) and css_range_equal(p as string, prefix, name - prefix, "keyframes"):
+                    if buffer_len(keyframes) < CSS_KEYFRAMES_LIMIT:
+                        let recorded: i64 = buffer_push(keyframes, CssKeyframesRange(name, boundary, close, bounds, layer))
+                        if recorded < 0: return recorded
+                    position = close + 1
+                    continue
+            if depth < 8 or not block:
+                let query: CssMediaRange = bounds
+                let enabled: bool = false
+                let nested_layer: i64 = layer
+                if css_range_equal(p as string, prefix, name - prefix, "layer"):
+                    let id: i64 = css_layer_prelude(p, name, boundary, layer, block, bounds, layers)
+                    if id < 0 and id != -22: return id
+                    if id > 0 and block:
+                        enabled = true
+                        nested_layer = id
+                elif conditions and block:
+                    if css_range_equal(p as string, prefix, name - prefix, "media"):
+                        enabled = css_media_range(p, name, boundary, &query)
+                    elif css_range_equal(p as string, prefix, name - prefix, "supports"):
+                        enabled = supports(p, name, boundary) > 0
+                if enabled and query.min_width <= query.max_width and query.min_height <= query.max_height and query.orientation != 3:
+                    groups[depth] = CssGroup(end, bounds, layer)
+                    depth += 1
+                    end = close
+                    bounds = query
+                    layer = nested_layer
+                    position = boundary + 1
+                    continue
+            position = min(end, close + 1)
             continue
         if p[position] == '}':
             position += 1
             continue
         let selector_start: i64 = position
         let opening: i64 = css_find_delimiter(p, &position, end, '{', '}')
-        if opening < 0 or opening == end: return css_parse_tail(rule_count)
+        if opening < 0 or opening == end:
+            if depth == 0: return css_parse_tail(rule_count)
+            position = end
+            continue
         if p[opening] == '}':
             position += 1
             continue
@@ -1218,30 +1966,41 @@ unsafe fn css_parse_range(p: ptr<char>, start: i64, length: i64, buffers: ptr<Cs
         if split_status < 0:
             selector_count = selectors_before
             let close: i64 = css_find_delimiter(p, &position, end, '}', '}')
-            if close < 0 or close == end: return css_parse_tail(rule_count)
+            if close < 0 or close == end:
+                if depth == 0: return css_parse_tail(rule_count)
+                position = end
+                continue
             position += 1
             continue
         if rule_count >= buffers.rule_capacity: return -7
+        let complete: bool = false
         while true:
             css_skip_space(p, &position, end)
             let inner_comment: i64 = css_skip_comment(p, &position, end)
-            if inner_comment < 0 or position >= end: return css_parse_tail(rule_count)
+            if inner_comment < 0 or position >= end: break
             if inner_comment > 0: continue
             if p[position] == '}':
                 position += 1
+                complete = true
                 break
             if p[position] == ';':
                 position += 1
                 continue
             let declaration: CssDeclaration
             let parsed: i64 = css_read_declaration(p, &position, end, &declaration)
-            if parsed < 0: return css_parse_tail(rule_count)
+            if parsed < 0: break
             if parsed != 0: continue
             if declaration_count >= buffers.declaration_capacity: return -7
             declaration.owner = rule_index
             buffers.declarations[declaration_count] = declaration
             declaration_count += 1
-        buffers.rules[rule_index] = CssRule(selectors_before, selector_count - selectors_before, declarations_before, declaration_count - declarations_before, bounds.min_width, bounds.max_width)
+        if not complete:
+            if depth == 0: return css_parse_tail(rule_count)
+            selector_count = selectors_before
+            declaration_count = declarations_before
+            position = end
+            continue
+        buffers.rules[rule_index] = CssRule(selectors_before, selector_count - selectors_before, declarations_before, declaration_count - declarations_before, bounds, layer, 0)
         rule_count += 1
         counts.rule_count = rule_count
         counts.selector_count = selector_count

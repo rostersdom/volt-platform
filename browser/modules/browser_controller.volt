@@ -914,17 +914,22 @@ unsafe fn browser_video_poll(video: ptr<BrowserVideo>) -> bool:
     return true
 
 unsafe fn browser_video_hit(page: ptr<BrowserPage>, x: i64, y: i64) -> i64:
+    return browser_video_hit_view(page, 0, x, y, max(page.layout_height, page.document_height))
+
+unsafe fn browser_video_hit_view(page: ptr<BrowserPage>, scroll_y: i64, x: i64, y: i64, height: i64) -> i64:
     if not page.visual or page.storage == (0 as ptr<BrowserPageStorage>) or not page.storage.visual.has_video: return -1
-    let index: i64 = page.fragment_count - 1
-    while index >= 0:
+    let index: i64 = -1
+    let node: i64 = browser_find_hit_with_run(page, scroll_y, x, y, height, 0 as ptr<char>, &index)
+    if node > 0 and index >= 0:
         let run: ptr<CssFlowFragment> = &page.fragments[index]
-        let node: i64 = run.node_index
-        if run.byte_length == 0 and not page.boxes[node].hidden and browser_rect_contains(BrowserRect(run.x, run.y, run.advance, run.line_height), x, y) and html_name_equal(page.source, &page.nodes[node], "video"): return node
-        index -= 1
+        if run.byte_length == 0 and run.pseudo == 0 and html_name_equal(page.source, &page.nodes[node], "video"): return node
     return -1
 
 unsafe fn browser_video_click(page: ptr<BrowserPage>, x: i64, y: i64) -> bool:
-    let node: i64 = browser_video_hit(page, x, y)
+    return browser_video_click_view(page, 0, x, y, max(page.layout_height, page.document_height))
+
+unsafe fn browser_video_click_view(page: ptr<BrowserPage>, scroll_y: i64, x: i64, y: i64, height: i64) -> bool:
+    let node: i64 = browser_video_hit_view(page, scroll_y, x, y, height)
     if node < 0: return false
     let video: ptr<BrowserVideo> = &page.storage.visual.video
     if video.node == node:
@@ -946,6 +951,9 @@ unsafe fn browser_media_attribute(page: ptr<BrowserPage>, node: i64, bounds: ptr
 
 unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTransfer>, policy: BrowserPolicy) -> i64:
     let visual: ptr<BrowserVisual> = &page.storage.visual
+    visual.animation_epoch = 0
+    visual.animation_next = 0
+    visual.transitions.storage.len = 0
     browser_video_close(&visual.video)
     visual.has_video = false
     visual.media_allowed = not policy.block_media and (not policy.present or browser_web_prefix(page.url) > 0)
@@ -955,7 +963,7 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
     if reset < 0: return reset
     sheet.block_inline = policy.block_style_attributes
     let defaults: string = "head, title, style, script, link, meta, base, template { display:none } html, body, main, header, footer, section, article, nav, aside, div, h1, h2, h3, h4, h5, h6, p, ul, ol, li, blockquote, pre, hr, form, address, figure, figcaption, details, summary, caption, tbody, thead, tfoot, td, th, dl, dt, dd { display:block } body { margin:8px } p, ul, ol, blockquote, pre, dl { margin:1em 0 } h1, h2, h3, h4, h5, h6, b, strong, th { font-weight:bold } h1 { font-size:2em; margin:.67em 0 } h2 { font-size:1.5em; margin:.83em 0 } h3 { font-size:1.17em; margin:1em 0 } h4, h5, h6 { margin:1em 0 } small { font-size:.83em } i, em, address { font-style:italic } a { color:#0000ee; text-decoration:underline } pre, code, kbd, samp { font-family:monospace } pre { white-space:pre } table { display:table } tr { display:table-row } th { text-align:center } ul, ol { padding-left:40px } blockquote, figure { margin:1em 40px } hr { border:1px solid #808080; margin:.5em 0 } button { display:block; width:fit-content; background:#efefef; border:1px solid #767676; padding:4px 10px; font-family:sans-serif; font-size:14px }"
-    let bounds: CssMediaRange = CssMediaRange(0, 100000)
+    let bounds: CssMediaRange = css_all_media()
     if browser_sheet_add(sheet, defaults as ptr<char>, __volt_strlen(defaults), true, bounds) < 0: return -22
     let media_defaults: string = "video {display:block;background:#101827;object-fit:contain} source, track {display:none}"
     if browser_sheet_add(sheet, media_defaults as ptr<char>, __volt_strlen(media_defaults), true, bounds) < 0: return -22
@@ -993,7 +1001,7 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
             tag = ancestor.parent
         if inert: continue
         if poster: visual.has_video = true
-        bounds = CssMediaRange(0, 100000)
+        bounds = css_all_media()
         if (css or link_tag) and not browser_media_attribute(page, current, &bounds, size): continue
         if css:
             if node.first_child >= 0 and not policy.block_style_elements:
@@ -1180,18 +1188,85 @@ unsafe fn browser_layout_flow(storage: ptr<BrowserPageStorage>, layout: ptr<CssL
         capacity = min(CSS_FRAGMENT_LIMIT, capacity * 2)
     return -7
 
-unsafe fn browser_layout_visual(page: ptr<BrowserPage>, storage: ptr<BrowserPageStorage>, layout: ptr<CssLayoutContext>, overrides: ptr<CssTextOverrides>, transfer: ptr<HttpTransfer>, height: i64) -> i64:
+unsafe fn browser_transition_commit(page: ptr<BrowserPage>, layout: ptr<CssLayoutContext>, styles: ptr<BrowserStyle>, updated: ptr<Buffer<WebTransition>>, elapsed: i64) -> i64:
+    let visual: ptr<BrowserVisual> = &page.storage.visual
+    updated.storage.len = 0
+    let start_clock: bool = elapsed == WEB_ANIMATION_LIVE and visual.animation_epoch == 0
+    if elapsed == WEB_ANIMATION_LIVE: elapsed = browser_animation_elapsed(visual, false)
+    if start_clock: elapsed = 0
+    if elapsed >= 0:
+        elapsed = min(elapsed, WEB_ANIMATION_MAX_ELAPSED)
+        let previous: ptr<BrowserStyle> = buffer_data(&visual.styles)
+        let effects: ptr<WebTransition> = buffer_data(&visual.transitions)
+        let count: i64 = buffer_len(&visual.transitions)
+        let at: i64 = 0
+        let sampled: bool = false
+        let paint: ptr<WebAnimationPaint>
+        # Keep entries in node/property order for a single pass during paint.
+        for node in 1..page.node_count:
+            if page.nodes[node].kind != HTML_ELEMENT or page.boxes[node].hidden or layout.boxes[node].hidden: continue
+            for property in 0..2:
+                let effect: WebTransition
+                while at < count and (effects[at].node < node or (effects[at].node == node and effects[at].property < property)): at += 1
+                if at < count and effects[at].node == node and effects[at].property == property: effect = effects[at]
+                let from: i64 = web_computed_field(&previous[node], property)
+                let target: i64 = web_computed_field(&styles[node], property)
+                let inherited: bool = previous[node].paint_color_inherited
+                let still_inherited: bool = styles[node].paint_color_inherited
+                if property == 1:
+                    inherited = previous[node].paint_background_inherited
+                    still_inherited = styles[node].paint_background_inherited
+                if effect.node == 0 and from == target and (not inherited or still_inherited): continue
+                let options: ptr<i64> = &styles[node].transition[0]
+                let slot: i64 = web_transition_options(options, property)
+                if slot < 0: continue
+                options = options + slot
+                if effect.node == 0 and options[WEB_TRANSITION_DURATION] + options[WEB_TRANSITION_DELAY] <= 0: continue
+                if inherited and (effect.node == 0 or elapsed >= web_transition_end(effect)):
+                    # A running effect on an ancestor can change the old inherited paint without a recascade.
+                    if not sampled:
+                        let next: i64 = 0
+                        paint = browser_animation_paint(page, elapsed, &next)
+                        sampled = true
+                    if paint != (0 as ptr<WebAnimationPaint>):
+                        if property == 0: from = paint[node].color
+                        else: from = paint[node].background
+                if not web_transition_update(&effect, from, target, options, elapsed): continue
+                effect.node = node
+                effect.property = property
+                if buffer_push(updated, effect) < 0: return -12
+                # shortcut: bound sampling work to the first changed colors in DOM order.
+                if buffer_len(updated) == WEB_TRANSITION_LIMIT: break
+            if buffer_len(updated) == WEB_TRANSITION_LIMIT: break
+    if start_clock and buffer_len(updated) > 0 and browser_animation_elapsed(visual, true) < 0: updated.storage.len = 0
+    let prior: Buffer<WebTransition> = visual.transitions
+    visual.transitions = updated[0]
+    updated[0] = prior
+    return 0
+
+unsafe fn browser_layout_visual(page: ptr<BrowserPage>, storage: ptr<BrowserPageStorage>, layout: ptr<CssLayoutContext>, overrides: ptr<CssTextOverrides>, transfer: ptr<HttpTransfer>, height: i64, elapsed: i64) -> i64:
     let visual: ptr<BrowserVisual> = &page.storage.visual
     let resized: bool = page.layout_width != layout.viewport_width or page.layout_height != height
-    let recascade: bool = storage == page.storage or (resized and visual.sheet.viewport_units) or browser_media_changed(&visual.sheet, page.layout_width, layout.viewport_width)
+    let recascade: bool = storage == page.storage or (resized and visual.sheet.viewport_units) or browser_media_changed(&visual.sheet, page.layout_width, page.layout_height, layout.viewport_width, height)
     let styles: ptr<BrowserStyle> = 0 as ptr<BrowserStyle>
+    let math: ptr<Buffer<WebMathNode>> = &visual.math
+    let generated: ptr<WebGenerated> = &visual.generated
     if recascade:
         if buffer_reserve(&storage.visual.styles, page.node_count) < 0: return -12
         styles = buffer_data(&storage.visual.styles)
-        let prepared: i64 = browser_visual_styles(&visual.sheet, layout, page.attributes, styles, height, transfer)
+        math = &storage.visual.math
+        generated = &storage.visual.generated
+        let prepared: i64 = browser_visual_styles(&visual.sheet, layout, page.attributes, styles, height, transfer, math, generated)
         if prepared < 0: return prepared
     else: styles = buffer_data(&visual.styles)
-    let context: BrowserVisualLayout = BrowserVisualLayout(layout, visual, styles, page.attributes, overrides, transfer)
+    let ordinary: i64 = layout.text_capacity
+    if generated.text.len > 0:
+        let total: i64 = ordinary + generated.text.len
+        if buffer_reserve(&storage.text, total) < 0: return -12
+        layout.text_bytes = buffer_data(&storage.text)
+        layout.text_capacity = total
+    let math_view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), layout.viewport_width, height)
+    let context: BrowserVisualLayout = BrowserVisualLayout(layout, visual, styles, generated, page.attributes, overrides, transfer, math_view, false, &storage.visual.scroll_positions, false, false)
     let capacity: i64 = max(1024, min(CSS_FRAGMENT_LIMIT, buffer_capacity(&storage.fragments)))
     while true:
         let status: i64 = buffer_reserve(&storage.fragments, capacity)
@@ -1199,10 +1274,32 @@ unsafe fn browser_layout_visual(page: ptr<BrowserPage>, storage: ptr<BrowserPage
         layout.fragments = buffer_data(&storage.fragments)
         layout.fragment_capacity = capacity
         status = browser_visual_flow(&context)
+        if status == -7 and capacity == CSS_FRAGMENT_LIMIT and buffer_len(&generated.entries) > 0:
+            # Generated content must not take the place of ordinary text at the fragment limit.
+            context.generated = 0 as ptr<WebGenerated>
+            layout.text_capacity = ordinary
+            status = browser_visual_flow(&context)
+        if status >= 0:
+            if context.stacked:
+                let ordered: i64 = web_build_paint_order(layout, styles, &storage.paint_order, transfer)
+                if ordered < 0: return ordered
+            else: storage.paint_order.storage.len = 0
         if status >= 0 and recascade and storage != page.storage:
+            let committed: i64 = browser_transition_commit(page, layout, styles, &storage.visual.transitions, elapsed)
+            if committed < 0: return committed
             let prior: Buffer<BrowserStyle> = visual.styles
             visual.styles = storage.visual.styles
             storage.visual.styles = prior
+            let prior_math: Buffer<WebMathNode> = visual.math
+            visual.math = storage.visual.math
+            storage.visual.math = prior_math
+            let prior_generated: WebGenerated = visual.generated
+            visual.generated = storage.visual.generated
+            storage.visual.generated = prior_generated
+        if status >= 0:
+            visual.positioned_layout = context.positioned
+            visual.view_transforms.storage.len = 0
+            visual.transformed_layout = context.transformed
         if status != -7 or capacity == CSS_FRAGMENT_LIMIT: return status
         capacity = min(CSS_FRAGMENT_LIMIT, capacity * 2)
     return -7
@@ -1212,7 +1309,7 @@ unsafe fn browser_prepare_visual(page: ptr<BrowserPage>, view: BrowserViewport, 
     let text_capacity: i64 = browser_text_capacity(page.source_buffer.len - 1, overrides)
     if buffer_reserve(&storage.boxes, page.node_count) < 0 or buffer_reserve(&storage.text, text_capacity) < 0: return -12
     let layout: CssLayoutContext = CssLayoutContext(page.nodes, page.node_count, page.styles, page.node_count, view.width, buffer_data(&storage.boxes), page.node_count, buffer_data(&storage.fragments), 0, 0, buffer_data(&storage.text), text_capacity, 0, page.source, true)
-    let status: i64 = browser_layout_visual(page, storage, &layout, overrides, transfer, view.height)
+    let status: i64 = browser_layout_visual(page, storage, &layout, overrides, transfer, view.height, WEB_ANIMATION_NO_TRANSITION)
     if status < 0: return status
     browser_apply_layout(page, &layout)
     page.layout_height = view.height
@@ -1226,15 +1323,21 @@ unsafe fn browser_apply_layout(page: ptr<BrowserPage>, layout: ptr<CssLayoutCont
     page.text_length = layout.text_length
     page.document_height = page.boxes[0].height
     page.layout_width = layout.viewport_width
+    if page.visual and page.storage != (0 as ptr<BrowserPageStorage>): page.storage.visual.scroll_position_at = -1
 
 unsafe fn browser_reflow_needed(page: ptr<BrowserPage>, view: BrowserViewport) -> bool:
     if view.width != page.layout_width: return true
-    return page.visual and page.storage != (0 as ptr<BrowserPageStorage>) and page.layout_height != view.height and page.storage.visual.sheet.viewport_units
+    if not page.visual or page.storage == (0 as ptr<BrowserPageStorage>) or page.layout_height == view.height: return false
+    let visual: ptr<BrowserVisual> = &page.storage.visual
+    return visual.sheet.viewport_units or visual.positioned_layout or browser_media_changed(&visual.sheet, page.layout_width, page.layout_height, view.width, view.height)
 
 unsafe fn browser_reflow_page(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, view: BrowserViewport) -> i64:
+    return browser_reflow_page_at(page, spare, view, WEB_ANIMATION_LIVE)
+
+unsafe fn browser_reflow_page_at(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, view: BrowserViewport, elapsed: i64) -> i64:
     if not browser_reflow_needed(page, view): return 0
     if page.storage == (0 as ptr<BrowserPageStorage>): return -22
-    return browser_relayout(page, spare, view, page.storage.js.text)
+    return browser_relayout_at(page, spare, view, page.storage.js.text, elapsed)
 
 unsafe fn browser_text_capacity(source_bytes: i64, overrides: ptr<CssTextOverrides>) -> i64:
     let extra: i64 = 0
@@ -1242,6 +1345,9 @@ unsafe fn browser_text_capacity(source_bytes: i64, overrides: ptr<CssTextOverrid
     return max(1, min(HTML_DOCUMENT_LIMIT, source_bytes + extra))
 
 unsafe fn browser_relayout(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, view: BrowserViewport, overrides: ptr<CssTextOverrides>) -> i64:
+    return browser_relayout_at(page, spare, view, overrides, WEB_ANIMATION_LIVE)
+
+unsafe fn browser_relayout_at(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, view: BrowserViewport, overrides: ptr<CssTextOverrides>, elapsed: i64) -> i64:
     if view.width < 1 or view.width > 4096 or view.height < 1 or view.height > 4096 or page.storage == (0 as ptr<BrowserPageStorage>): return -22
     let scratch: ptr<BrowserPageStorage> = spare.storage
     if scratch == (0 as ptr<BrowserPageStorage>) or scratch == page.storage: return -22
@@ -1252,10 +1358,10 @@ unsafe fn browser_relayout(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, view
     if status < 0: return status
     let layout: CssLayoutContext = CssLayoutContext(page.nodes, page.node_count, page.styles, page.node_count, view.width, buffer_data(&scratch.boxes), page.node_count, buffer_data(&scratch.fragments), 0, 0, buffer_data(&scratch.text), text_capacity, 0, page.source, true)
     if page.visual:
-        status = browser_layout_visual(page, scratch, &layout, overrides, 0 as ptr<HttpTransfer>, view.height)
+        status = browser_layout_visual(page, scratch, &layout, overrides, 0 as ptr<HttpTransfer>, view.height, elapsed)
     else: status = browser_layout_flow(scratch, &layout, overrides)
     if status < 0: return status
-    # Commit the new geometry only after layout succeeds. The spare buffers remain reusable.
+    # Commit geometry and paint order together; the spare buffers remain reusable.
     let boxes: Buffer<CssLayoutBox> = page.storage.boxes
     let fragments: Buffer<CssFlowFragment> = page.storage.fragments
     let text: Buffer<char> = page.storage.text
@@ -1265,6 +1371,13 @@ unsafe fn browser_relayout(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, view
     scratch.boxes = boxes
     scratch.fragments = fragments
     scratch.text = text
+    if page.visual:
+        let order: Buffer<i32> = page.storage.paint_order
+        page.storage.paint_order = scratch.paint_order
+        scratch.paint_order = order
+        let positions: Buffer<WebScrollPosition> = page.storage.visual.scroll_positions
+        page.storage.visual.scroll_positions = scratch.visual.scroll_positions
+        scratch.visual.scroll_positions = positions
     spare.boxes = buffer_data(&scratch.boxes)
     spare.fragments = buffer_data(&scratch.fragments)
     spare.flow_text = buffer_data(&scratch.text)
