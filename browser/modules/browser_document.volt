@@ -439,6 +439,7 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
         if entry > 0:
             let rect: BrowserRect = browser_project_box(page, origin, positions, view.y)
             let style: ptr<BrowserStyle> = &styles[origin]
+            if style.invisible: continue
             if style.shadow[0] == 0 and (rect.y >= clip.y + clip.h or rect.y + rect.h <= clip.y or rect.x >= clip.x + clip.w or rect.x + rect.w <= clip.x): continue
             if owner > 0:
                 cairo_save(cr)
@@ -457,10 +458,10 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
         let visible: bool = top < clip.y + clip.h and top + fragment.line_height > clip.y and fragment.x < right
         let pseudo: ptr<WebPseudo>
         if fragment.pseudo == 0:
-            if not visible: continue
+            if not visible or styles[origin].invisible: continue
         else:
             pseudo = web_pseudo_at(generated, origin, fragment.pseudo)
-            if pseudo == (0 as ptr<WebPseudo>): continue
+            if pseudo == (0 as ptr<WebPseudo>) or pseudo.style.invisible: continue
             if not visible and pseudo.style.shadow[0] == 0: continue
         if owner > 0:
             cairo_save(cr)

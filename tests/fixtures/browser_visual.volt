@@ -147,6 +147,14 @@ unsafe fn visual_check(path: string) -> i64:
     if browser_prepare_document(&data, "covered-video.html", &page, 640) != 0: panic("generated video overlap layout failed")
     let film: i64 = visual_link_node(&page, "film")
     if browser_video_hit(&page, 5, 2) != film or browser_video_hit(&page, 5, 10) >= 0: panic("generated block should cover the video hit")
+    let invisible: string = "<style>body{margin:0}.tile{position:absolute;top:0;left:0;display:block;width:60px;height:20px}.cover{visibility:hidden}.cover::before{content:'';display:block;width:20px;height:20px;visibility:visible}.hidden-text{visibility:hidden}</style><a class='tile' href='#below'></a><a class='tile cover' href='#above'></a><div class='hidden-text'>Invisible word</div><div id='reading'>Visible word</div>"
+    data.len = 0
+    if http_append_text(&data, invisible) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "invisible.html", &page, 640) != 0: panic("visibility layout failed")
+    if browser_hit_test(&page, 0, 30, 5, &target[0]) <= 0 or (&target[0]) as string != "#below": panic("invisible link intercepted a hit")
+    if browser_hit_test(&page, 0, 5, 5, &target[0]) <= 0 or (&target[0]) as string != "#above": panic("visible pseudo-element could not be hit")
+    let reading: i64 = visual_link_node(&page, "reading")
+    if page.boxes[reading].y <= 0 or browser_reading_position(&page, 0).node != page.nodes[reading].first_child: panic("invisible text affected reading anchors rather than only layout")
     return 0
 
 fn main() -> i64:

@@ -21,6 +21,8 @@ REFTESTS = (
     ("css-conditional/at-media-001.html", "css-conditional/at-supports-001-ref.html"),
     ("css-conditional/at-media-whitespace-optional-001.html", "css-conditional/reference/background-lime.html"),
     ("css-cascade/all-prop-inherit-color.html", "css-cascade/reference/ref-green-text.html"),
+    ("css-conditional/at-supports-010.html", "css-conditional/at-supports-001-ref.html"),
+    ("CSS2/positioning/position-relative-032.xht", "CSS2/positioning/position-relative-032-ref.xht"),
     ("css-cascade/import-conditional-002.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
     ("css-cascade/import-conditional-001.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
     *((f"css-cascade/revert-layer-{n:03d}.html", "css-cascade/reference/ref-filled-green-100px-square.xht")

@@ -128,6 +128,7 @@ struct BrowserStyle:
     overflow: [2]i64
     containment: i64
     float_side: i64
+    invisible: bool
 
 struct WebPseudo:
     style: BrowserStyle
@@ -200,7 +201,7 @@ struct WebDeclarations:
     rollback: ptr<WebRollback>
 
 # Margin/padding sides have separate cascade slots for their shorthand and longhands.
-const WEB_FIELDS: i64 = 81
+const WEB_FIELDS: i64 = 82
 const WEB_WIN_ANIMATION: i64 = WEB_FIELDS
 const WEB_WIN_TRANSITION: i64 = WEB_WIN_ANIMATION + WEB_ANIMATION_FIELDS
 const WEB_WIN_TRANSFORM: i64 = WEB_WIN_TRANSITION + WEB_TRANSITION_FIELDS * 2
@@ -216,6 +217,7 @@ const WEB_OVERFLOW_X: i64 = 77
 const WEB_OVERFLOW_Y: i64 = 78
 const WEB_CONTAIN_FIELD: i64 = 79
 const WEB_FLOAT_FIELD: i64 = 80
+const WEB_VISIBILITY_FIELD: i64 = 81
 const WEB_BORDER_ALL: i64 = 128
 const WEB_FONT_ALL: i64 = 129
 const WEB_BACKGROUND_ALL: i64 = 130
@@ -967,6 +969,7 @@ unsafe fn web_property_field(source: string, decl: ptr<CssDeclaration>) -> i64:
     if css_property_equal(source, decl, "overflow-y"): return WEB_OVERFLOW_Y
     if css_property_equal(source, decl, "contain"): return WEB_CONTAIN_FIELD
     if css_property_equal(source, decl, "float"): return WEB_FLOAT_FIELD
+    if css_property_equal(source, decl, "visibility"): return WEB_VISIBILITY_FIELD
     return -1
 
 unsafe fn web_overflow(source: string, start: i64, end: i64) -> i64:
@@ -1046,6 +1049,9 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         if css_value_equal(source, decl, "none"): result = 0
         elif css_value_equal(source, decl, "left") or css_value_equal(source, decl, "inline-start"): result = 1
         elif css_value_equal(source, decl, "right") or css_value_equal(source, decl, "inline-end"): result = 2
+    elif field == WEB_VISIBILITY_FIELD:
+        if css_value_equal(source, decl, "visible"): result = 0
+        elif css_value_equal(source, decl, "hidden"): result = 1
     elif field == WEB_POSITION_FIELD:
         if css_value_equal(source, decl, "static"): result = WEB_POSITION_STATIC
         elif css_value_equal(source, decl, "relative"): result = WEB_POSITION_RELATIVE
@@ -1376,7 +1382,7 @@ unsafe fn web_replay_values(state: ptr<WebDeclarations>, content: ptr<WebContent
         if history[i].value.deferred or value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER:
             has_rollback = true
             break
-    let rollback: [99]WebRollback  # WEB_WINNERS
+    let rollback: [100]WebRollback  # WEB_WINNERS
     if has_rollback:
         if count > 1: qsort(history as ptr<char>, count as u64, sizeof(WebCascadeValue) as u64, callback(web_candidate_order))
         state.rollback = &rollback[0]
@@ -1491,6 +1497,7 @@ unsafe fn web_inherited(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>):
         style.align = parent.align
         style.underline = parent.underline
         style.whitespace = parent.whitespace
+        style.invisible = parent.invisible
     style.background = -1
     style.border_color = WEB_CURRENT_COLOR
     style.display = WEB_INLINE
@@ -1605,6 +1612,7 @@ unsafe fn web_computed_field(style: ptr<BrowserStyle>, field: i64) -> i64:
     if field == WEB_OVERFLOW_X or field == WEB_OVERFLOW_Y: return style.overflow[field - WEB_OVERFLOW_X]
     if field == WEB_CONTAIN_FIELD: return style.containment
     if field == WEB_FLOAT_FIELD: return style.float_side
+    if field == WEB_VISIBILITY_FIELD: return style.invisible as i64
     if field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: return style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST]
     return style.inset[field - WEB_TOP_FIELD]
 
@@ -1681,6 +1689,7 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
             elif field == WEB_OVERFLOW_X or field == WEB_OVERFLOW_Y: style.overflow[field - WEB_OVERFLOW_X] = v
             elif field == WEB_CONTAIN_FIELD: style.containment = v
             elif field == WEB_FLOAT_FIELD: style.float_side = v
+            elif field == WEB_VISIBILITY_FIELD: style.invisible = v == 1
             elif field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST] = web_bind_length(v, math, style.font, root[0])
             elif field >= WEB_TOP_FIELD and field < WEB_TOP_FIELD + 4:
                 # Unlike nonnegative sizes, inset math is allowed to evaluate below zero.
@@ -1911,7 +1920,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
             web_var_begin(&vars, i)
             pending.storage.len = 0
             candidates.storage.len = 0
-            let winners: [99]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
+            let winners: [100]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
             let inline: [4097]char
             let inline_length: i64 = 0
             if not sheet.block_inline:

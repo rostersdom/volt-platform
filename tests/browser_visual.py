@@ -125,6 +125,18 @@ article { min-height: 42px; padding: 6px; background: #ff0000; }
         self.assertEqual(image.rgb(319, 56), 0xD7E3EF)
         self.assertEqual(image.rgb(139, 87), 0x0898B0)
 
+    def test_visibility_hides_paint_without_removing_layout_or_visible_descendants(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+main{visibility:hidden;height:30px;background:red;border:2px solid red}
+main div{height:10px;width:20px;background:red}
+main .shown{visibility:visible;background:#227755}
+main::after{content:'';display:block;visibility:visible;height:10px;width:20px;background:#225577}
+section{visibility:hidden} section div{all:initial;display:block;width:20px;height:10px;background:#775599}
+aside{height:10px;width:20px;background:#446633}
+</style><main><div></div><div class="shown"></div></main><section><div></div></section><aside></aside>''')
+        self.assertEqual([image.rgb(5, y) for y in (1, 5, 15, 25, 33, 35, 45)],
+                         [0xFFFFFF, 0xFFFFFF, 0x227755, 0x225577, 0xFFFFFF, 0x775599, 0x446633])
+
     def test_font_metrics_and_text_alignment(self):
         image = self.render('''<style>body { margin:0; }
 .sample { font: normal; font-family: sans-serif; font-size: 32px; line-height: 48px; margin:0; text-align:center; }

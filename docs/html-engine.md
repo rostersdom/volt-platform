@@ -165,6 +165,9 @@ apps/bin/browser --screenshot apps/bin/layout.png examples/layout.html
   значения и обнаружение циклов по [CSS Variables Level 1](https://www.w3.org/TR/css-variables-1/#cycles),
   включая ссылки в неиспользованной запасной ветке. Для поддерживаемых свойств доступны также
   `initial`, `inherit` и `unset`.
+- `visibility: hidden` сохраняет геометрию, но скрывает отрисовку и исключает
+  коробку из попадания указателя. Потомки и псевдоэлементы могут вернуть
+  видимость через `visibility: visible`. `collapse` пока не реализовано.
 - `inline-size` и `block-size`, их `min-` и `max-` варианты, а также
   `margin-inline`, `margin-block`, `padding-inline`, `padding-block` и их
   стороны `-start`/`-end` используют тот же каскад, что и физические свойства.

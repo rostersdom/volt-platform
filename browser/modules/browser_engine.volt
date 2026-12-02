@@ -283,6 +283,13 @@ unsafe fn browser_page_paint_cursor(page: ptr<BrowserPage>, reverse: bool) -> We
         return web_paint_cursor(page.fragments, page.node_count, page.fragment_count, buffer_data(order), buffer_len(order), reverse)
     return web_paint_cursor(page.fragments, 1, page.fragment_count, 0 as ptr<i32>, 0, reverse)
 
+unsafe fn browser_style_hidden(page: ptr<BrowserPage>, node: i64, kind: i64) -> bool:
+    if not page.visual: return false
+    if kind != 0:
+        let pseudo: ptr<WebPseudo> = web_pseudo_at(&page.storage.visual.generated, node, kind)
+        return pseudo == (0 as ptr<WebPseudo>) or pseudo.style.invisible
+    return buffer_data(&page.storage.visual.styles)[node].invisible
+
 unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i64, y: i64, height: i64, url_out: ptr<char>, run_out: ptr<i64>) -> i64:
     if run_out != (0 as ptr<i64>): run_out[0] = -1
     if page == (0 as ptr<BrowserPage>) or x < 0 or y < 0 or y >= height or scroll_y < 0 or scroll_y > page.document_height: return -22
@@ -308,13 +315,13 @@ unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i6
         if entry == 0: break
         let node: i64 = entry
         if entry > 0:
-            if page.boxes[node].hidden or page.nodes[node].kind != HTML_ELEMENT: continue
+            if page.boxes[node].hidden or page.nodes[node].kind != HTML_ELEMENT or browser_style_hidden(page, node, 0): continue
             if not browser_visual_box_hit(browser_project_box(page, node, positions, scroll_y), transforms, node, x, y): continue
         else:
             let fragment: ptr<CssFlowFragment> = &page.fragments[-1 - entry]
             node = fragment.node_index
             if node < 0 or node >= page.node_count or fragment.byte_start < 0 or fragment.byte_length < 0 or fragment.byte_start > page.text_length or fragment.byte_length > page.text_length - fragment.byte_start: return -22
-            if page.boxes[node].hidden: continue
+            if page.boxes[node].hidden or browser_style_hidden(page, node, fragment.pseudo): continue
             let line: i64 = fragment.line_height
             if line == 0 and fragment.pseudo == 0: line = 16
             let advance: i64 = fragment.advance

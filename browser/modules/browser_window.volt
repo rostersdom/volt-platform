@@ -180,7 +180,7 @@ unsafe fn browser_reading_position(page: ptr<BrowserPage>, offset: i64) -> Brows
             node = fragment.node_index
             word = 0
         if positions != (0 as ptr<WebScrollPosition>) and positions[node].fixed_root > 0: continue
-        if browser_is_word(page, fragment) and not page.boxes[node].hidden:
+        if browser_is_word(page, fragment) and not page.boxes[node].hidden and not browser_style_hidden(page, node, 0):
             let height: i64 = fragment.line_height
             if height == 0: height = 16
             # Flexbox can reverse the vertical order without changing DOM fragment order.
@@ -192,7 +192,7 @@ unsafe fn browser_reading_position(page: ptr<BrowserPage>, offset: i64) -> Brows
     return best
 
 unsafe fn browser_reading_offset(page: ptr<BrowserPage>, position: BrowserReadingPosition, fallback: i64) -> i64:
-    if position.node < 1 or position.node >= page.node_count or page.boxes[position.node].hidden: return fallback
+    if position.node < 1 or position.node >= page.node_count or page.boxes[position.node].hidden or browser_style_hidden(page, position.node, 0): return fallback
     let positions: ptr<WebScrollPosition> = browser_scroll_positions(page)
     if positions != (0 as ptr<WebScrollPosition>) and positions[position.node].fixed_root > 0: return fallback
     let word: i64 = position.word

@@ -163,6 +163,7 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_variable_rollback_rebuilds_cycles_for_changed_expressions
           --require-test browser_visual.BrowserVisual.test_margin_collapse_respects_body_overflow_propagation_and_generated_first_box
           --require-test browser_visual.BrowserVisual.test_xhtml_uses_xml_tree_case_and_decoded_styles
+          --require-test browser_visual.BrowserVisual.test_visibility_hides_paint_without_removing_layout_or_visible_descendants
 
       - name: Run native CSS pixel and hit regressions
         run: >
