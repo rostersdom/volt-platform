@@ -65,6 +65,7 @@ struct BrowserStyleSheet:
     defaults: i64
     block_inline: bool
     viewport_units: bool
+    has_rollback: bool
     keyframes: Buffer<WebKeyframes>
 
 struct BrowserStyle:
@@ -153,11 +154,20 @@ struct WebValue:
 struct WebWinner:
     rank: i64
     value: i64
-    skip_animation: bool
+    flags: i64
+
+const WEB_WIN_NO_ANIMATION: i64 = 1
+const WEB_WIN_NO_HINT: i64 = 2
 
 struct WebCascadeValue:
     value: WebValue
     rank: i64
+
+struct WebContentValue:
+    source: string
+    declarations: ptr<CssDeclaration>
+    text: [4097]char
+    length: i64
 
 struct WebSelector:
     specificity: i64
@@ -231,8 +241,22 @@ const WEB_CUSTOM_PROPERTY: i64 = -3
 
 unsafe fn web_has_rollback(p: ptr<char>, length: i64) -> bool:
     if length < 6: return false
-    for i in 0..length - 5:
-        if (p[i] == 'r' or p[i] == 'R') and css_range_equal(p as string, i, 6, "revert"): return true
+    let at: i64 = 0
+    while at < length:
+        let c: char = p[at]
+        if c == '\'' or c == '"':
+            at += 1
+            while at < length and p[at] != c:
+                if p[at] == '\\': at += 1
+                at += 1
+            at += 1
+        elif c == '/' and at + 1 < length and p[at + 1] == '*':
+            if css_skip_comment(p, &at, length) < 0: return false
+        elif css_ident_byte(c):
+            let start: i64 = at
+            while at < length and css_ident_byte(p[at]): at += 1
+            if css_range_equal(p as string, start, at - start, "revert") or css_range_equal(p as string, start, at - start, "revert-layer"): return true
+        else: at += 1
     return false
 
 unsafe fn browser_sheet_free(sheet: ptr<BrowserStyleSheet>):
@@ -254,6 +278,7 @@ unsafe fn browser_sheet_reset(sheet: ptr<BrowserStyleSheet>) -> i64:
     sheet.defaults = 0
     sheet.block_inline = false
     sheet.viewport_units = false
+    sheet.has_rollback = false
     return 0
 
 unsafe fn web_has_viewport_units(p: ptr<char>, length: i64) -> bool:
@@ -304,6 +329,7 @@ unsafe fn browser_sheet_add_layer(sheet: ptr<BrowserStyleSheet>, bytes: ptr<char
         return parsed
     sheet.source.len += length
     if not sheet.viewport_units: sheet.viewport_units = web_has_viewport_units(bytes, length)
+    if not sheet.has_rollback: sheet.has_rollback = web_has_rollback(bytes, length)
     return 0
 
 unsafe fn web_length(p: ptr<char>, begin: i64, end: i64, math: ptr<Buffer<WebMathNode>>) -> i64:
@@ -1219,16 +1245,17 @@ unsafe fn web_win(state: ptr<WebDeclarations>, field: i64, rank: i64, value: i64
     let item: ptr<WebWinner> = &state.style[field]
     if state.rollback == (0 as ptr<WebRollback>):
         if value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER: value = WEB_VALUE_UNSET
-        if rank >= item.rank: item[0] = WebWinner(rank, value, false)
+        if rank >= item.rank: item[0] = WebWinner(rank, value, 0)
         return
     if item.rank > 0: return
     let limit: ptr<WebRollback> = &state.rollback[field]
     if not web_rollback_allows(limit, rank): return
     if value != WEB_VALUE_REVERT and value != WEB_VALUE_REVERT_LAYER:
-        item[0] = WebWinner(rank, value, item.skip_animation)
+        item[0] = WebWinner(rank, value, item.flags)
         return
-    if web_rank_tier(rank) >= 3: item.skip_animation = true
-    if not web_rollback_cutoff(limit, rank, value): item[0] = WebWinner(rank, WEB_VALUE_UNSET, item.skip_animation)
+    if web_rank_tier(rank) >= 3: item.flags |= WEB_WIN_NO_ANIMATION
+    if value == WEB_VALUE_REVERT: item.flags |= WEB_WIN_NO_HINT
+    if not web_rollback_cutoff(limit, rank, value): item[0] = WebWinner(rank, WEB_VALUE_UNSET, item.flags)
 
 unsafe fn web_win_series(state: ptr<WebDeclarations>, value: ptr<WebValue>, rank: i64, first: i64, count: i64):
     let i: i64 = 0
@@ -1311,14 +1338,14 @@ unsafe fn web_candidate_order(a: ptr<char>, b: ptr<char>) -> i32:
     if left.rank < right.rank: return 1
     return 0
 
-unsafe fn web_replay_values(state: ptr<WebDeclarations>):
+unsafe fn web_replay_values(state: ptr<WebDeclarations>, content: ptr<WebContentValue>):
     let count: i64 = buffer_len(state.candidates)
     if count == 0: return
     let history: ptr<WebCascadeValue> = buffer_data(state.candidates)
     let has_rollback: bool = false
     for i in 0..count:
         let value: i64 = history[i].value.values[0]
-        if value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER:
+        if history[i].value.deferred or value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER:
             has_rollback = true
             break
     let rollback: [99]WebRollback  # WEB_WINNERS
@@ -1326,7 +1353,21 @@ unsafe fn web_replay_values(state: ptr<WebDeclarations>):
         if count > 1: qsort(history as ptr<char>, count as u64, sizeof(WebCascadeValue) as u64, callback(web_candidate_order))
         state.rollback = &rollback[0]
     for i in 0..count:
-        web_choose_value(state, &history[i].value, history[i].rank)
+        let item: ptr<WebCascadeValue> = &history[i]
+        if item.value.field == WEB_CONTENT and item.value.deferred:
+            if state.style[WEB_WIN_CONTENT].rank > 0 or not web_rollback_allows(&rollback[WEB_WIN_CONTENT], item.rank): continue
+            let idx: i64 = item.value.values[0]
+            let declaration: ptr<CssDeclaration> = &content.declarations[idx - 1]
+            let start: i64 = declaration.value_start
+            let used: i64 = 0
+            let value: i64 = WEB_VALUE_UNSET
+            if web_var_expand(state.vars, content.source as ptr<char>, start, start + declaration.value_length, &content.text[0], &used, 0):
+                value = web_var_keyword(&content.text[0], used)
+                if value == 0 and used > 0:
+                    content.length = used
+                    value = idx
+            web_win(state, WEB_WIN_CONTENT, item.rank, value)
+        else: web_choose_value(state, &item.value, item.rank)
     state.rollback = 0 as ptr<WebRollback>
     state.candidates.storage.len = 0
 
@@ -1342,7 +1383,7 @@ unsafe fn web_collect_value(state: ptr<WebDeclarations>, source: string, decl: p
         return web_submit_value(state, value, rank)
     return 0
 
-unsafe fn web_finish_values(state: ptr<WebDeclarations>, viewport_units: ptr<bool>) -> i64:
+unsafe fn web_finish_values(state: ptr<WebDeclarations>, viewport_units: ptr<bool>, content: ptr<WebContentValue>) -> i64:
     web_var_finish(state.vars)
     let pending: ptr<WebPending> = buffer_data(state.pending)
     let count: i64 = buffer_len(state.pending)
@@ -1363,12 +1404,10 @@ unsafe fn web_finish_values(state: ptr<WebDeclarations>, viewport_units: ptr<boo
             state.math.storage.len = saved
             value.field = item.field
             for field in 0..9: value.values[field] = WEB_VALUE_UNSET
-        elif item.field == WEB_CONTENT and value.values[0] == 0:
-            value.values[0] = item.rank % WEB_SOURCE_ORDER_STRIDE + 1
         web_bind_animation_name(state.animation_names, (&bytes[0]) as string, &value)
         let submitted: i64 = web_submit_value(state, &value, item.rank)
         if submitted < 0: return submitted
-    web_replay_values(state)
+    web_replay_values(state, content)
     return 0
 
 # UA, author and inline normal declarations, then author, inline and UA important ones.
@@ -1470,8 +1509,8 @@ unsafe fn web_apply_animation(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle
     style.paint_color_inherited = winners[0].rank == 0 or winners[0].value == WEB_VALUE_INHERIT or winners[0].value == WEB_VALUE_UNSET
     style.paint_background_inherited = winners[1].rank > 0 and winners[1].value == WEB_VALUE_INHERIT
     let important: i64 = 3 * CSS_CASCADE_TIER_STRIDE * WEB_SOURCE_ORDER_STRIDE
-    style.paint_color_important = winners[0].rank >= important or winners[0].skip_animation
-    style.paint_background_important = winners[1].rank >= important or winners[1].skip_animation
+    style.paint_color_important = winners[0].rank >= important or (winners[0].flags & WEB_WIN_NO_ANIMATION) != 0
+    style.paint_background_important = winners[1].rank >= important or (winners[1].flags & WEB_WIN_NO_ANIMATION) != 0
     style.animation[WEB_ANIMATION_ITERATIONS] = 1000
     for i in 0..WEB_ANIMATION_FIELDS:
         let item: WebWinner = animation[i]
@@ -1555,7 +1594,7 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
     let field: i64 = 0
     while field < WEB_FIELDS:
         let item: WebWinner = winners[field]
-        if item.rank > 0:
+        if item.rank > 0 or (item.flags & WEB_WIN_NO_HINT) != 0:
             if field == 11: style.width_set = true
             elif field == 14: style.height_set = true
         if field != 19 and item.rank > 0 and item.value != WEB_VALUE_UNSET:
@@ -1659,21 +1698,21 @@ unsafe fn web_index_siblings(layout: ptr<CssLayoutContext>, order: ptr<CssSiblin
         j -= 1
     return 0
 
-unsafe fn web_finish_generated(state: ptr<WebDeclarations>, source: string, content: ptr<CssDeclaration>, style: ptr<BrowserStyle>, generated: ptr<WebGenerated>, attrs: ptr<HtmlAttribute>, html_size: i64, slot: i64) -> i64:
+unsafe fn web_finish_generated(state: ptr<WebDeclarations>, input: ptr<WebContentValue>, content: ptr<CssDeclaration>, style: ptr<BrowserStyle>, generated: ptr<WebGenerated>, attrs: ptr<HtmlAttribute>, html_size: i64, slot: i64) -> i64:
     if style.display != WEB_INLINE and style.display != WEB_BLOCK and style.display != WEB_FLOW_ROOT: return 0
     let entries: i64 = buffer_len(&generated.entries)
     if entries >= WEB_GENERATED_BOX_LIMIT: return 0
-    let raw: ptr<char> = source as ptr<char>
+    let raw: ptr<char> = input.source as ptr<char>
     let start: i64 = content.value_start
     let end: i64 = start + content.value_length
-    let expanded: [4097]char
-    if web_var_next(raw, start, end) >= 0:
+    if input.length == 0 and web_var_next(raw, start, end) >= 0:
         let used: i64 = 0
-        if not web_var_expand(state.vars, raw, start, end, &expanded[0], &used, 0): return 0
-        raw = &expanded[0]
-        start = css_trim_start(raw, 0, used)
-        end = css_trim_end(raw, start, used)
-        if start == end: return 0
+        if not web_var_expand(state.vars, raw, start, end, &input.text[0], &used, 0) or used == 0: return 0
+        input.length = used
+    if input.length > 0:
+        raw = &input.text[0]
+        start = css_trim_start(raw, 0, input.length)
+        end = css_trim_end(raw, start, input.length)
     let text: [4097]char
     let layout: ptr<CssLayoutContext> = state.layout
     let capacity: i64 = min(WEB_GENERATED_VALUE_LIMIT, WEB_GENERATED_TEXT_LIMIT - generated.text.len)
@@ -1702,7 +1741,7 @@ unsafe fn web_cascade_generated(sheet: ptr<BrowserStyleSheet>, state: ptr<WebDec
         vars.candidates.storage.len = 0
         state.pending.storage.len = 0
         state.candidates.storage.len = 0
-        for field in 0..WEB_WINNERS: state.style[field] = WebWinner(0, 0, false)
+        for field in 0..WEB_WINNERS: state.style[field] = WebWinner(0, 0, 0)
         let has_content: bool = false
         for r in 0..count:
             let specificity: i64 = hit[r].before
@@ -1718,19 +1757,19 @@ unsafe fn web_cascade_generated(sheet: ptr<BrowserStyleSheet>, state: ptr<WebDec
                 let priority: i64 = web_rule_rank(rule.layer_order, specificity, declarations[d].important, index >= sheet.defaults, d)
                 if field == WEB_CONTENT:
                     has_content = true
-                    if parsed[d].deferred and state.record:
-                        if buffer_push(state.pending, WebPending(source, declarations[d], priority, WEB_CONTENT)) < 0: return -12
-                    else:
-                        let content: WebValue = parsed[d]
-                        if content.values[0] == 0: content.values[0] = d + 1
-                        if web_submit_value(state, &content, priority) < 0: return -12
+                    let content: WebValue = parsed[d]
+                    if content.values[0] == 0: content.values[0] = d + 1
+                    if web_submit_value(state, &content, priority) < 0: return -12
                 else:
                     let collected: i64 = web_collect_value(state, source, &declarations[d], &parsed[d], priority)
                     if collected < 0: return collected
         if has_content:
             let style: BrowserStyle
             web_inherited(&style, parent)
-            let finished: i64 = web_finish_values(state, &sheet.viewport_units)
+            let input: WebContentValue
+            input.source = source
+            input.declarations = declarations
+            let finished: i64 = web_finish_values(state, &sheet.viewport_units, &input)
             if finished < 0: return finished
             let math: WebMathView = WebMathView(buffer_data(state.math), buffer_len(state.math), state.layout.viewport_width, height)
             web_apply(&style, parent, state.style, &math, root, false)
@@ -1738,7 +1777,7 @@ unsafe fn web_cascade_generated(sheet: ptr<BrowserStyleSheet>, state: ptr<WebDec
             style.paint_background_inherited = state.style[1].rank > 0 and state.style[1].value == WEB_VALUE_INHERIT
             let content: i64 = state.style[WEB_WIN_CONTENT].value
             if content > 0:
-                let stored: i64 = web_finish_generated(state, source, &declarations[content - 1], &style, generated, attrs, html_size, state.node * 2 + kind - 1)
+                let stored: i64 = web_finish_generated(state, &input, &declarations[content - 1], &style, generated, attrs, html_size, state.node * 2 + kind - 1)
                 if stored < 0: return stored
         state.candidates.storage.len = 0
         # Pseudo-local variables do not leak into the next pseudo or real descendants.
@@ -1782,7 +1821,6 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
     math.storage.len = 0
     let i: i64 = 0
     let has_content: bool = false
-    let has_rollback: bool = web_has_rollback(source as ptr<char>, sheet.source.len)
     while i < sheet.counts.declaration_count:
         web_preflight_value(source, &declarations[i], &parsed[i], math)
         if parsed[i].field == WEB_CONTENT: has_content = true
@@ -1851,7 +1889,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
                 if index >= 0 and attributes[index].has_value:
                     let attr: ptr<HtmlAttribute> = &attributes[index]
                     inline_length = html_decode_range(layout.html_source as ptr<char>, html_size, attr.value_start, attr.value_length, &inline[0], 4097)
-            let record: bool = has_rollback or web_has_rollback(&inline[0], inline_length)
+            let record: bool = sheet.has_rollback or web_has_rollback(&inline[0], inline_length)
             let handled: WebDeclarations = WebDeclarations(&winners[0], &vars, &pending, layout, i, math, &animation_names, &candidates, record, 0 as ptr<WebRollback>)
             let count: i64 = 0
             let r: i64 = 0
@@ -1895,7 +1933,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
                 let collected: i64 = web_inline_style(&handled, &inline[0], inline_length, &sheet.viewport_units)
                 if collected < 0: return collected
             if buffer_len(&vars.entries) > vars.first or buffer_len(&pending) > 0 or record:
-                let finished: i64 = web_finish_values(&handled, &sheet.viewport_units)
+                let finished: i64 = web_finish_values(&handled, &sheet.viewport_units, 0 as ptr<WebContentValue>)
                 if finished < 0: return finished
             let view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), layout.viewport_width, height)
             web_apply(&style, parent, &winners[0], &view, &root, layout.nodes[i].parent == 0)

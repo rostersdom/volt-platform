@@ -444,9 +444,6 @@ unsafe fn web_subtree_end(out: ptr<CssLayoutContext>, index: i64) -> i64:
 
 unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: WebTextStyle, text: ptr<char>, length: i64) -> i64:
     web_flush(doc, flow)
-    if flow.collapse_top:
-        flow.collapse_top = false
-        flow.margin = 0
     let out: ptr<CssLayoutContext> = doc.output
     if out.fragment_count >= out.fragment_capacity: return -7
     let style: ptr<BrowserStyle> = item.style
@@ -481,6 +478,9 @@ unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: Web
         if style.margin[1] == WEB_AUTO: x += extra / 2
         else: x += extra
     let y: i64 = flow.y + top - min(top, flow.margin)
+    if flow.collapse_top:
+        flow.leading = y - flow.y
+        flow.collapse_top = false
     let marker: i64 = out.fragment_count
     let byte_start: i64 = out.text_length
     out.fragment_count += 1
@@ -1117,6 +1117,21 @@ unsafe fn web_table_tracks(doc: ptr<WebLayout>, table: i64) -> i64:
             group = -1
     return widest
 
+unsafe fn web_overflow_boundary(doc: ptr<WebLayout>, node: i64) -> bool:
+    let style: ptr<BrowserStyle> = &doc.styles[node]
+    if style.overflow[0] < WEB_OVERFLOW_HIDDEN and style.overflow[1] < WEB_OVERFLOW_HIDDEN: return false
+    let out: ptr<CssLayoutContext> = doc.output
+    let parent: i64 = out.nodes[node].parent
+    if parent <= 0 or style.containment != 0 or not html_name_equal(out.html_source, &out.nodes[node], "body"): return true
+    let root: ptr<BrowserStyle> = &doc.styles[parent]
+    if out.nodes[parent].parent != 0 or root.overflow[0] != 0 or root.overflow[1] != 0 or root.containment != 0 or not html_name_equal(out.html_source, &out.nodes[parent], "html"): return true
+    let child: i64 = out.nodes[parent].first_child
+    while child >= 0 and child != node:
+        if out.nodes[child].kind == HTML_ELEMENT and doc.styles[child].display != 0 and html_name_equal(out.html_source, &out.nodes[child], "body"): return true
+        child = out.nodes[child].next_sibling
+    # The first eligible body's overflow is used by the viewport, not the body box.
+    return false
+
 # Return an extent relative to area.y; reordered boxes can start above y=0.
 unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) -> i64:
     if depth > 128: return -22
@@ -1186,7 +1201,7 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
     out.boxes[node] = CssLayoutBox(x, y, width, 0, false)
     let inside: WebFlow = WebFlow(x + border + pad_left, y + border + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, 0, style.align, false, WEB_AUTO, false, 0)
     # shortcut: collapse nonnegative leading margins in ordinary block flow; empty and trailing chains need a strut model.
-    let independent: bool = (style.containment & (WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)) != 0 or style.overflow[0] >= WEB_OVERFLOW_HIDDEN or style.overflow[1] >= WEB_OVERFLOW_HIDDEN or style.float_side != 0
+    let independent: bool = (style.containment & (WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)) != 0 or style.float_side != 0 or web_overflow_boundary(doc, node)
     if area.adjoining >= 0 and style.display == WEB_BLOCK and pad_top == 0 and border == 0 and not independent and not image_tag and not video_tag and out.nodes[node].parent > 0 and not html_name_equal(out.html_source, &out.nodes[node], "caption"):
         inside.collapse_top = true
         inside.margin = max(top, area.adjoining)

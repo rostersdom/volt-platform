@@ -5,6 +5,7 @@ const WEB_VAR_VALUE: i64 = 4096
 const WEB_VAR_COUNT: i64 = 8192
 const WEB_VAR_DEPTH: i64 = 32
 const WEB_VAR_WORK: i64 = 16777216
+const WEB_VAR_PENDING: i64 = 3
 
 struct WebVar:
     name: i64
@@ -42,7 +43,6 @@ struct WebVars:
     page_work: i64
     serial: i64
     stack: i64
-    retry: bool
 
 struct WebVarCall:
     name: i64
@@ -323,7 +323,7 @@ unsafe fn web_var_cycles(vars: ptr<WebVars>, id: i64, depth: i64) -> bool:
             if dependency > vars.first:
                 let neighbor: ptr<WebVar> = &entries[dependency - 1]
                 if dependency == id: self_cycle = true
-                if neighbor.visit == 0:
+                if neighbor.visit == 0 and neighbor.state == 0:
                     if not web_var_cycles(vars, dependency, depth + 1): return false
                     entry.low = min(entry.low, neighbor.low)
                 elif neighbor.state == 1: entry.low = min(entry.low, neighbor.visit)
@@ -362,8 +362,11 @@ unsafe fn web_var_resolve(vars: ptr<WebVars>, id: i64, depth: i64):
             return
         let name: ptr<char> = entry.raw + call.name
         let dependency: i64 = web_var_find(vars, name, call.length, web_var_bucket(name, call.length))
-        if dependency > 0: web_var_resolve(vars, dependency, depth + 1)
-        if vars.retry: return
+        if dependency > 0:
+            web_var_resolve(vars, dependency, depth + 1)
+            if entries[dependency - 1].state == WEB_VAR_PENDING:
+                entry.state = WEB_VAR_PENDING
+                return
         at = ref + 4
     entry.state = -1
     let value: [4097]char
@@ -372,7 +375,7 @@ unsafe fn web_var_resolve(vars: ptr<WebVars>, id: i64, depth: i64):
     let expanded: i64 = web_var_keyword(&value[0], used)
     if expanded == WEB_VALUE_REVERT or expanded == WEB_VALUE_REVERT_LAYER:
         web_var_revert(vars, entry, expanded)
-        vars.retry = true
+        entry.state = WEB_VAR_PENDING
         return
     if expanded != 0:
         web_var_default(entry, entries, expanded)
@@ -392,26 +395,28 @@ unsafe fn web_var_finish(vars: ptr<WebVars>):
     for id in vars.first..count:
         let entry: ptr<WebVar> = &entries[id]
         if entry.candidates > 0: web_var_revert(vars, entry, web_var_keyword(entry.raw, entry.raw_length))
-    let saved: i64 = vars.bytes.len
     while web_var_charge(vars, count - vars.first):
         vars.serial = 0
         vars.stack = 0
-        vars.retry = false
         for id in vars.first..count:
             let entry: ptr<WebVar> = &entries[id]
-            entry.state = 0
-            entry.visit = 0
+            if entry.state == WEB_VAR_PENDING:
+                entry.state = 0
+                entry.visit = 0
         for id in vars.first..count:
-            if entries[id].visit == 0 and not web_var_cycles(vars, id + 1, 0):
+            if entries[id].state == 0 and entries[id].visit == 0 and not web_var_cycles(vars, id + 1, 0):
                 # Discard only the unfinished dependency component, not independent properties.
                 while vars.stack > 0:
                     let member: ptr<WebVar> = &entries[vars.stack - 1]
                     member.state = -1
                     vars.stack = member.stack_link
+        for id in vars.first..count: web_var_resolve(vars, id + 1, 0)
+        let retry: bool = false
         for id in vars.first..count:
-            web_var_resolve(vars, id + 1, 0)
-            if vars.retry: break
-        if not vars.retry: return
-        # A substituted rollback changes the winning expression and its dependency graph.
-        vars.bytes.len = saved
-    for id in vars.first..count: entries[id].state = -1
+            if entries[id].state == WEB_VAR_PENDING:
+                retry = true
+                break
+        if not retry: return
+        # Revisit changed expressions and their dependents, not already settled values.
+    for id in vars.first..count:
+        if entries[id].state != 2: entries[id].state = -1

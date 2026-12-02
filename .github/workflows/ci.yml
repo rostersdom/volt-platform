@@ -152,6 +152,13 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_css_imports_follow_stylesheet_urls_order_and_conditions
           --require-test browser_visual.BrowserVisual.test_css_imports_share_asset_policy_for_local_and_http_pages
           --require-test browser_visual.BrowserVisual.test_reflow_recascades_media_and_preserves_link_targets
+          --require-test browser_visual.BrowserVisual.test_revert_discards_image_dimension_hints_but_revert_layer_keeps_them
+          --require-test browser_visual.BrowserVisual.test_generated_content_expands_only_candidates_eligible_to_win
+          --require-test browser_visual.BrowserVisual.test_independent_variable_rollbacks_do_not_exhaust_other_values
+          --require-test browser_visual.BrowserVisual.test_rollback_scan_does_not_join_independent_stylesheets
+          --require-test browser_visual.BrowserVisual.test_all_inherit_applies_to_noninherited_properties_but_not_custom_properties
+          --require-test browser_visual.BrowserVisual.test_variable_rollback_rebuilds_cycles_for_changed_expressions
+          --require-test browser_visual.BrowserVisual.test_margin_collapse_respects_body_overflow_propagation_and_generated_first_box
 
       - name: Run native CSS pixel and hit regressions
         run: >

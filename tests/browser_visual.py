@@ -413,7 +413,7 @@ article.origin {height:16px;color:red;color:revert!important;border:1px solid cu
 @layer top {
   .resolved {--surface:var(--missing,/**/revert-layer/**/);--linked:var(--surface)}
   .resolved::before {content:var(--missing,/**/revert-layer/**/)}
-  .reset::before {all:initial}
+  .reset::before {all:initial;display:block;height:16px;background:red}
 }
 .resolved {background:var(--linked)}
 .reset {--inherited:red;--inherited:revert;background:var(--inherited)}
@@ -427,6 +427,55 @@ article.origin {--inherited:red;--inherited:var(--missing,revert);background:var
         without_pseudo = self.render('''<style>body{margin:0}@layer base{div{--tone:#225577}}
 div{width:40px;height:20px;--tone:var(--missing,revert-layer);--linked:var(--tone);background:var(--linked)}</style><div></div>''')
         self.assertEqual(without_pseudo.rgb(5, 5), 0x225577)
+
+    def test_rollback_scan_does_not_join_independent_stylesheets(self):
+        image = self.render('''<!doctype html><style>body{margin:0}/*</style>
+<style>@layer base{div{background:#227755}} div{width:20px;height:20px;background:red;background:revert-layer}</style><div></div>''')
+        self.assertEqual(image.rgb(5, 5), 0x227755)
+
+    def test_all_inherit_applies_to_noninherited_properties_but_not_custom_properties(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+main{width:40px;height:20px;--paper:red}
+main span{--paper:#227755;all:inherit;background:var(--paper)}
+</style><main><span></span></main>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((39, 19), (40, 19), (39, 20))],
+                         [0x227755, 0xFFFFFF, 0xFFFFFF])
+
+    def test_revert_discards_image_dimension_hints_but_revert_layer_keeps_them(self):
+        (self.site / "natural.png").write_bytes(square_png())
+        image = self.render('''<!doctype html><style>body{margin:0}section{height:40px}
+@layer base { .natural {width:revert;height:revert} }
+.hints{width:revert-layer;height:revert-layer} .block{display:block}
+</style><section><img class="natural" src="natural.png" width="44" height="33"></section>
+<section><img class="hints" src="natural.png" width="44" height="33"></section>
+<section><img class="block" src="natural.png" width="44" height="33" style="all:revert;display:block"></section>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((3, 3), (4, 3), (3, 4), (43, 72), (44, 72), (43, 73), (3, 83), (4, 83))],
+                         [0x0898B0, 0xFFFFFF, 0xFFFFFF, 0x0898B0, 0xFFFFFF, 0xFFFFFF, 0x0898B0, 0xFFFFFF])
+
+    def test_generated_content_expands_only_candidates_eligible_to_win(self):
+        declarations = 'content:var(--long);' * 110
+        css = ('''<!doctype html><style>body{margin:0}div{--long:'LONG'}
+.target::before{display:block;width:20px;height:20px;background:#227755;
+DECLARATIONS content:var(--missing,'')} EXTRA
+</style><div class="target"></div>''').replace('LONG', 'a' * 3000).replace('DECLARATIONS', declarations)
+        for extra in ('/* revert */', '.unused {margin:revert}'):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.render(css.replace('EXTRA', extra)).rgb(5, 5), 0x227755)
+
+    def test_independent_variable_rollbacks_do_not_exhaust_other_values(self):
+        rollbacks = ''.join(f'--tone{i}:var(--missing,revert-layer);' for i in range(160))
+        previous = ''.join(f'--tone{i}:#227755;' for i in range(160))
+        image = self.render('''<!doctype html><style>body{margin:0}@layer base{div{'''+previous+'''}}
+div{'''+rollbacks+'''--accent:#225577;width:20px;height:20px;background:var(--accent);border:2px solid var(--tone159)}</style><div></div>''')
+        self.assertEqual([image.rgb(0, 0), image.rgb(5, 5)], [0x227755, 0x225577])
+
+    def test_variable_rollback_rebuilds_cycles_for_changed_expressions(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+@layer lower{div{--tone:var(--link)}}
+div{--tone:var(--missing,revert-layer);--link:var(--tone);--safe:#225577;
+width:20px;height:20px;background:var(--link,#227755);border:2px solid var(--safe)}
+</style><div></div>''')
+        self.assertEqual([image.rgb(0, 0), image.rgb(5, 5)], [0x225577, 0x227755])
 
     def test_first_block_margin_collapses_through_ancestors_but_not_padding(self):
         image = self.render('''<style>body{margin:0}
@@ -457,6 +506,16 @@ section,.caption{background:#eeeeee} .child{margin-top:10px;height:10px;width:20
         self.assertEqual([image.rgb(5, y) for y in (5, 15, 25, 35, 45, 55, 65, 75, 85, 95, 105, 115)],
                          [0xEEEEEE, 0x227755, 0xEEEEEE, 0x227755, 0xEEEEEE, 0x227755,
                           0xEEEEEE, 0x227755, 0xEEEEEE, 0x227755, 0xFFFFFF, 0x225577])
+
+    def test_margin_collapse_respects_body_overflow_propagation_and_generated_first_box(self):
+        template = '''<!doctype html><style>html{{{root}}}body{{margin:10px 0 0;overflow:auto;background:#eeeeee;{body}}}
+body::before{{content:'';display:block;margin-top:20px;height:10px;width:20px;background:#227755}}
+</style><body></body>'''
+        for root, body, y in (('', '', 20), ('overflow:hidden', '', 30), ('', 'contain:layout', 30)):
+            with self.subTest(root=root, body=body):
+                image = self.render(template.format(root=root, body=body))
+                self.assertNotEqual(image.rgb(5, y - 1), 0x227755)
+                self.assertEqual(image.rgb(5, y), 0x227755)
 
     def test_generated_content_matches_complex_functional_selectors(self):
         markup = '<main><div id="first"></div><div id="second"></div><div id="third"></div></main>'
