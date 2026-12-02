@@ -170,6 +170,8 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_clip_rect_applies_to_propagated_canvas_background
           --require-test browser_visual.BrowserVisual.test_empty_clip_rect_does_not_use_visible_shadow_budget
           --require-test browser_visual.BrowserVisual.test_thick_border_leaves_no_image_in_zero_width_content_box
+          --require-test browser_visual.BrowserVisual.test_physical_border_sides_control_paint_and_positioned_geometry
+          --require-test browser_visual.BrowserVisual.test_border_width_style_and_color_cascade_independently
 
       - name: Run native CSS pixel and hit regressions
         run: >

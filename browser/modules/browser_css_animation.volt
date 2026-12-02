@@ -1,6 +1,6 @@
 use browser_colors
 
-const WEB_ANIMATION_BASE: i64 = 88
+const WEB_ANIMATION_BASE: i64 = 112
 const WEB_ANIMATION_NAME: i64 = 0
 const WEB_ANIMATION_DURATION: i64 = 1
 const WEB_ANIMATION_DELAY: i64 = 2

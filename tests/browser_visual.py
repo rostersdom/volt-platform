@@ -186,6 +186,30 @@ img{display:block;box-sizing:border-box;width:80px;height:120px;border:48px soli
         self.assertEqual([image.rgb(x, 55) for x in (0, 47, 48, 95, 96)],
                          [0xFF0000, 0xFF0000, 0xFF0000, 0xFF0000, 0xFFFFFF])
 
+    def test_physical_border_sides_control_paint_and_positioned_geometry(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+main{position:relative;width:100px;height:70px;background:#eeeeee;border:solid red;
+     border-width:12px 20px 4px 8px;border-color:red #225577 #775599 #227755;
+     border-left:1pc #227755;border-left-style:solid;border-right:2px 3px solid red}
+main div{position:absolute;inset:0 0 auto;height:10px;background:#445566}
+footer{height:10px;background:#223344}
+</style><main><div></div></main><footer></footer>''')
+        points = ((40, 11), (130, 40), (40, 82), (15, 40), (16, 12), (115, 12), (116, 12), (40, 81), (40, 86))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0xFF0000, 0x225577, 0x775599, 0x227755, 0x445566, 0x445566, 0x225577, 0xEEEEEE, 0x223344])
+
+    def test_border_width_style_and_color_cascade_independently(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+@layer base, changes;
+@layer base{main{border:6px solid transparent;border-right-color:#775599}}
+@layer changes{main{border-color:#227755; border-right-color:revert-layer; border-left-color:transparent; border-bottom-style:none}}
+main{width:32px;background:#eeeeee}
+div{width:12px;height:10px;border-top:inherit;border-left-width:thick;border-left-style:hidden}
+</style><main><div></div></main><footer style="height:10px;background:#225577"></footer>''')
+        points = ((12, 3), (12, 9), (12, 12), (5, 9), (37, 17), (41, 17), (12, 22))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0x227755, 0x227755, 0xEEEEEE, 0xEEEEEE, 0xEEEEEE, 0x775599, 0x225577])
+
     def test_font_metrics_and_text_alignment(self):
         image = self.render('''<style>body { margin:0; }
 .sample { font: normal; font-family: sans-serif; font-size: 32px; line-height: 48px; margin:0; text-align:center; }

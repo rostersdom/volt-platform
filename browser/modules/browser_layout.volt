@@ -86,7 +86,6 @@ struct WebPositionLayout:
     content_width: i64
     content_height: i64
     percentage_width: i64
-    border: i64
     first_run: i64
     after_run: i64
     block: bool
@@ -417,7 +416,7 @@ unsafe fn web_align_row(doc: ptr<WebLayout>, first: i64, after: i64, row: WebRow
             elif align == WEB_ALIGN_STRETCH and style.height == WEB_AUTO and not replaced and (row.tracks == (0 as ptr<i64>) or row.height < 0):
                 let limit: i64 = web_definite_length(style.max_height, row.height, doc.math)
                 if limit >= 0 and not style.border_box:
-                    limit += web_pixels(style.padding[0], width, doc.math) + web_pixels(style.padding[2], width, doc.math) + 2 * web_pixels(style.border, width, doc.math)
+                    limit += web_pixels(style.padding[0], width, doc.math) + web_pixels(style.padding[2], width, doc.math) + web_border_edge(style, 0) + web_border_edge(style, 2)
                 let stretch: i64 = free
                 if limit >= 0: stretch = min(stretch, max(0, limit - box.height))
                 box.height += stretch
@@ -452,11 +451,10 @@ unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: Web
     let right: i64 = web_margin(style, 1, basis, doc.math)
     let top: i64 = web_margin(style, 0, basis, doc.math)
     let bottom: i64 = web_margin(style, 2, basis, doc.math)
-    let border: i64 = web_pixels(style.border, basis, doc.math)
-    let pad_left: i64 = web_pixels(style.padding[3], basis, doc.math) + border
-    let pad_top: i64 = web_pixels(style.padding[0], basis, doc.math) + border
-    let horizontal: i64 = pad_left + web_pixels(style.padding[1], basis, doc.math) + border
-    let vertical: i64 = pad_top + web_pixels(style.padding[2], basis, doc.math) + border
+    let pad_left: i64 = web_pixels(style.padding[3], basis, doc.math) + web_border_edge(style, 3)
+    let pad_top: i64 = web_pixels(style.padding[0], basis, doc.math) + web_border_edge(style, 0)
+    let horizontal: i64 = pad_left + web_pixels(style.padding[1], basis, doc.math) + web_border_edge(style, 1)
+    let vertical: i64 = pad_top + web_pixels(style.padding[2], basis, doc.math) + web_border_edge(style, 2)
     let available: i64 = max(0, basis - left - right)
     let width: i64 = web_pixels(style.width, basis, doc.math)
     if width == WEB_FIT:
@@ -575,7 +573,7 @@ unsafe fn web_anonymous_item(doc: ptr<WebLayout>, node: i64) -> bool:
 
 unsafe fn web_flex_width(doc: ptr<WebLayout>, child: i64, available: i64, main_axis: bool) -> WebFlexItem:
     let style: ptr<BrowserStyle> = &doc.styles[child]
-    let edge: i64 = web_pixels(style.padding[1], available, doc.math) + web_pixels(style.padding[3], available, doc.math) + 2 * web_pixels(style.border, available, doc.math)
+    let edge: i64 = web_pixels(style.padding[1], available, doc.math) + web_pixels(style.padding[3], available, doc.math) + web_border_edge(style, 1) + web_border_edge(style, 3)
     let margin: i64 = web_margin(style, 1, available, doc.math) + web_margin(style, 3, available, doc.math)
     let extra: i64 = edge
     if style.border_box: extra = 0
@@ -659,7 +657,7 @@ unsafe fn web_flex_measure(doc: ptr<WebLayout>, child: i64, area: WebBlock, dept
 
 unsafe fn web_flex_height(doc: ptr<WebLayout>, child: i64, width: i64, basis: i64, height: i64, depth: i64, item: ptr<WebFlexItem>) -> i64:
     let style: ptr<BrowserStyle> = &doc.styles[child]
-    let edge: i64 = web_pixels(style.padding[0], basis, doc.math) + web_pixels(style.padding[2], basis, doc.math) + 2 * web_pixels(style.border, basis, doc.math)
+    let edge: i64 = web_pixels(style.padding[0], basis, doc.math) + web_pixels(style.padding[2], basis, doc.math) + web_border_edge(style, 0) + web_border_edge(style, 2)
     let margin: i64 = web_margin(style, 0, basis, doc.math) + web_margin(style, 2, basis, doc.math)
     let extra: i64 = edge
     if style.border_box: extra = 0
@@ -1146,9 +1144,10 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
     let pad_right: i64 = web_pixels(style.padding[1], area.basis, doc.math)
     let pad_top: i64 = web_pixels(style.padding[0], area.basis, doc.math)
     let pad_bottom: i64 = web_pixels(style.padding[2], area.basis, doc.math)
-    let border: i64 = web_pixels(style.border, area.basis, doc.math)
-    let horizontal: i64 = pad_left + pad_right + border * 2
-    let vertical: i64 = pad_top + pad_bottom + border * 2
+    let border_top: i64 = web_border_edge(style, 0)
+    let border_left: i64 = web_border_edge(style, 3)
+    let horizontal: i64 = pad_left + pad_right + border_left + web_border_edge(style, 1)
+    let vertical: i64 = pad_top + pad_bottom + border_top + web_border_edge(style, 2)
     let available: i64 = max(0, area.width - left - right)
     let image_tag: bool = html_name_equal(out.html_source, &out.nodes[node], "img")
     let video_tag: bool = html_name_equal(out.html_source, &out.nodes[node], "video")
@@ -1199,10 +1198,10 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
         else: x += extra
     let y: i64 = area.y + max(0, top - max(0, area.adjoining))
     out.boxes[node] = CssLayoutBox(x, y, width, 0, false)
-    let inside: WebFlow = WebFlow(x + border + pad_left, y + border + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, 0, style.align, false, WEB_AUTO, false, 0)
+    let inside: WebFlow = WebFlow(x + border_left + pad_left, y + border_top + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, 0, style.align, false, WEB_AUTO, false, 0)
     # shortcut: collapse nonnegative leading margins in ordinary block flow; empty and trailing chains need a strut model.
     let independent: bool = (style.containment & (WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)) != 0 or style.float_side != 0 or web_overflow_boundary(doc, node)
-    if area.adjoining >= 0 and style.display == WEB_BLOCK and pad_top == 0 and border == 0 and not independent and not image_tag and not video_tag and out.nodes[node].parent > 0 and not html_name_equal(out.html_source, &out.nodes[node], "caption"):
+    if area.adjoining >= 0 and style.display == WEB_BLOCK and pad_top == 0 and border_top == 0 and not independent and not image_tag and not video_tag and out.nodes[node].parent > 0 and not html_name_equal(out.html_source, &out.nodes[node], "caption"):
         inside.collapse_top = true
         inside.margin = max(top, area.adjoining)
     let height: i64 = web_definite_length(style.height, area.height_basis, doc.math)
@@ -1227,7 +1226,6 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
     if not doc.measuring and doc.positions != (0 as ptr<WebPositionLayout>):
         let position: ptr<WebPositionLayout> = &doc.positions[node]
         position.block = true
-        position.border = border
         position.percentage_width = area.basis
         position.content_width = width - horizontal
         position.content_height = inside.height_basis
@@ -1264,7 +1262,7 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
     if status < 0: return status
     web_flush(doc, &inside)
     y += inside.leading
-    let content: i64 = inside.y - (y + border + pad_top)
+    let content: i64 = inside.y - (y + border_top + pad_top)
     if height < 0 and style.aspect > 0 and not image_tag:
         let size: i64 = max(0, width - horizontal)
         if style.border_box: size = width
@@ -1437,8 +1435,10 @@ unsafe fn web_absolute_containing_block(doc: ptr<WebLayout>, node: i64) -> CssLa
     let containing: CssLayoutBox = out.boxes[parent]
     let position: ptr<WebPositionLayout> = &doc.positions[parent]
     if position.block:
-        let border: i64 = position.border
-        return CssLayoutBox(containing.x + border, containing.y + border, containing.width - 2 * border, containing.height - 2 * border, false)
+        let style: ptr<BrowserStyle> = &doc.styles[parent]
+        let left: i64 = web_border_edge(style, 3)
+        let top: i64 = web_border_edge(style, 0)
+        return CssLayoutBox(containing.x + left, containing.y + top, containing.width - left - web_border_edge(style, 1), containing.height - top - web_border_edge(style, 2), false)
     # shortcut: use the first and last laid-out runs until inline box edges are tracked.
     if position.first_run < position.after_run:
         let first: ptr<CssFlowFragment> = &out.fragments[position.first_run]
@@ -1602,10 +1602,10 @@ unsafe fn web_layout_scroll_positions(doc: ptr<WebLayout>, positions: ptr<WebScr
         let end: i64 = flow_bottom
         if parent > 0:
             let box: ptr<CssLayoutBox> = &out.boxes[parent]
-            let border: i64 = doc.positions[parent].border
+            let parent_style: ptr<BrowserStyle> = &doc.styles[parent]
             let basis: i64 = doc.positions[parent].percentage_width
-            start = box.y + border + web_pixels(doc.styles[parent].padding[0], basis, doc.math)
-            end = box.y + box.height - border - web_pixels(doc.styles[parent].padding[2], basis, doc.math)
+            start = box.y + web_border_edge(parent_style, 0) + web_pixels(parent_style.padding[0], basis, doc.math)
+            end = box.y + box.height - web_border_edge(parent_style, 2) - web_pixels(parent_style.padding[2], basis, doc.math)
         let width: i64 = doc.positions[node].percentage_width
         start += web_margin(style, 0, width, doc.math)
         end -= out.boxes[node].height + web_margin(style, 2, width, doc.math)

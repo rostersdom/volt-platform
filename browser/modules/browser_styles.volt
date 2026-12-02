@@ -83,8 +83,9 @@ struct BrowserStyle:
     height_set: bool
     min_height: i64
     max_height: i64
-    border: i64
-    border_color: i64
+    border_width: [4]i64
+    border_style: [4]i64
+    border_color: [4]i64
     radius: i64
     font: i64
     family: i64
@@ -204,7 +205,7 @@ struct WebDeclarations:
     rollback: ptr<WebRollback>
 
 # Margin/padding sides have separate cascade slots for their shorthand and longhands.
-const WEB_FIELDS: i64 = 87
+const WEB_FIELDS: i64 = 99
 const WEB_WIN_ANIMATION: i64 = WEB_FIELDS
 const WEB_WIN_TRANSITION: i64 = WEB_WIN_ANIMATION + WEB_ANIMATION_FIELDS
 const WEB_WIN_TRANSFORM: i64 = WEB_WIN_TRANSITION + WEB_TRANSITION_FIELDS * 2
@@ -223,6 +224,10 @@ const WEB_FLOAT_FIELD: i64 = 80
 const WEB_VISIBILITY_FIELD: i64 = 81
 const WEB_CLIP_FIELD: i64 = 82
 const WEB_CLIP_TOP: i64 = WEB_CLIP_FIELD + 1
+const WEB_BORDER_WIDTH: i64 = 87
+const WEB_BORDER_STYLE: i64 = WEB_BORDER_WIDTH + 4
+const WEB_BORDER_COLOR: i64 = WEB_BORDER_STYLE + 4
+const WEB_BORDER_SOLID: i64 = 2
 const WEB_BORDER_ALL: i64 = 128
 const WEB_FONT_ALL: i64 = 129
 const WEB_BACKGROUND_ALL: i64 = 130
@@ -244,6 +249,10 @@ const WEB_TRANSFORM_PROPERTY: i64 = 160
 const WEB_TRANSFORM_ORIGIN_PROPERTY: i64 = 161
 const WEB_ALL_PROPERTIES: i64 = 162
 const WEB_OVERFLOW_ALL: i64 = 163
+const WEB_BORDER_WIDTHS: i64 = 164
+const WEB_BORDER_STYLES: i64 = 165
+const WEB_BORDER_COLORS: i64 = 166
+const WEB_BORDER_SIDE: i64 = 167
 const WEB_CONTENT: i64 = 192
 const WEB_CUSTOM_PROPERTY: i64 = -3
 
@@ -479,33 +488,83 @@ fn web_has_percentage(length: i64) -> bool:
     if web_math_handle(length): return web_math_percentage(length)
     return length >= WEB_PERCENT and length < WEB_EM
 
-unsafe fn web_border(source: string, decl: ptr<CssDeclaration>, value: ptr<WebValue>, math: ptr<Buffer<WebMathNode>>) -> bool:
-    if css_value_equal(source, decl, "none"):
-        value.values[0] = 0
-        value.values[1] = WEB_CURRENT_COLOR
-        return true
-    let p: ptr<char> = source as ptr<char>
-    let i: i64 = decl.value_start
-    let end: i64 = i + decl.value_length
-    let width: i64 = 3
-    let color: i64 = WEB_CURRENT_COLOR
-    let solid: bool = false
-    while i < end:
-        let stop: i64 = web_component_end(p, i, end)
-        let part: CssDeclaration = CssDeclaration(0, 0, 0, i, stop - i, false)
-        let dim: i64 = web_length(p, i, stop, math)
-        if dim >= 0 and not web_has_percentage(dim): width = dim
-        elif css_value_equal(source, &part, "solid"): solid = true
-        else:
-            if css_value_equal(source, &part, "currentcolor"): color = WEB_CURRENT_COLOR
-            else:
-                color = web_color(source, &part)
-                if color == -2: return false
-        i = css_trim_start(p, stop, end)
-    if not solid: return false
-    value.values[0] = width
-    value.values[1] = color
+unsafe fn web_border_component(p: ptr<char>, start: i64, end: i64, kind: i64, math: ptr<Buffer<WebMathNode>>) -> i64:
+    let source: string = p as string
+    let n: i64 = end - start
+    if kind == 0:
+        if css_range_equal(source, start, n, "thin"): return 1
+        if css_range_equal(source, start, n, "medium"): return 3
+        if css_range_equal(source, start, n, "thick"): return 5
+        let width: i64 = web_length(p, start, end, math)
+        if web_has_percentage(width): return -2
+        return width
+    if kind == 1:
+        if css_range_equal(source, start, n, "none"): return 0
+        if css_range_equal(source, start, n, "hidden"): return 1
+        if css_range_equal(source, start, n, "solid"): return WEB_BORDER_SOLID
+        return -2
+    if css_range_equal(source, start, n, "currentcolor"): return WEB_CURRENT_COLOR
+    return web_color_part(p, start, end)
+
+unsafe fn web_border(p: ptr<char>, start: i64, end: i64, values: ptr<i64>, math: ptr<Buffer<WebMathNode>>) -> bool:
+    values[0] = 3
+    values[1] = 0
+    values[2] = WEB_CURRENT_COLOR
+    let seen: i64 = 0
+    while start < end:
+        let stop: i64 = web_component_scan(p, start, end, true)
+        let kind: i64 = 0
+        let part: i64 = web_border_component(p, start, stop, kind, math)
+        while part == -2 and kind < 2:
+            kind += 1
+            part = web_border_component(p, start, stop, kind, math)
+        let bit: i64 = 1 << kind
+        if part == -2 or (seen & bit) != 0: return false
+        values[kind] = part
+        seen |= bit
+        start = css_trivia(p, stop, end)
+        if start < 0: return false
+    return seen != 0
+
+unsafe fn web_border_sides(p: ptr<char>, start: i64, end: i64, kind: i64, values: ptr<i64>, math: ptr<Buffer<WebMathNode>>) -> bool:
+    let count: i64 = 0
+    while start < end:
+        if count == 4: return false
+        let stop: i64 = web_component_scan(p, start, end, true)
+        let part: i64 = web_border_component(p, start, stop, kind, math)
+        if part == -2: return false
+        values[count] = part
+        count += 1
+        start = css_trivia(p, stop, end)
+        if start < 0: return false
+    if count == 0: return false
+    if count < 2: values[1] = values[0]
+    if count < 3: values[2] = values[0]
+    if count < 4: values[3] = values[1]
     return true
+
+unsafe fn web_border_field(source: string, decl: ptr<CssDeclaration>) -> i64:
+    if css_property_equal(source, decl, "border"): return WEB_BORDER_ALL
+    if css_property_equal(source, decl, "border-radius"): return 18
+    if css_property_equal(source, decl, "border-width"): return WEB_BORDER_WIDTHS
+    if css_property_equal(source, decl, "border-style"): return WEB_BORDER_STYLES
+    if css_property_equal(source, decl, "border-color"): return WEB_BORDER_COLORS
+    let sides: [4]string = ["border-top", "border-right", "border-bottom", "border-left"]
+    for side in 0..4:
+        let start: i64 = decl.property_start
+        let length: i64 = __volt_strlen(sides[side])
+        if decl.property_length < length or not css_range_equal(source, start, length, sides[side]): continue
+        if decl.property_length == length: return WEB_BORDER_SIDE + side
+        start += length
+        let n: i64 = decl.property_length - length
+        if css_range_equal(source, start, n, "-width"): return WEB_BORDER_WIDTH + side
+        if css_range_equal(source, start, n, "-style"): return WEB_BORDER_STYLE + side
+        if css_range_equal(source, start, n, "-color"): return WEB_BORDER_COLOR + side
+    return -1
+
+unsafe fn web_border_edge(style: ptr<BrowserStyle>, side: i64) -> i64:
+    if style.border_style[side] != WEB_BORDER_SOLID: return 0
+    return style.border_width[side]
 
 unsafe fn web_track(p: ptr<char>, start: i64, end: i64, math: ptr<Buffer<WebMathNode>>) -> i64:
     if end - start > 2 and css_range_equal(p as string, end - 2, 2, "fr"):
@@ -932,10 +991,7 @@ unsafe fn web_property_field(source: string, decl: ptr<CssDeclaration>) -> i64:
     if css_property_equal(source, decl, "height") or css_property_equal(source, decl, "block-size"): return 14
     if css_property_equal(source, decl, "min-height") or css_property_equal(source, decl, "min-block-size"): return 15
     if css_property_equal(source, decl, "max-height") or css_property_equal(source, decl, "max-block-size"): return 60
-    if css_property_equal(source, decl, "border"): return WEB_BORDER_ALL
-    if css_property_equal(source, decl, "border-width"): return 16
-    if css_property_equal(source, decl, "border-color"): return 17
-    if css_property_equal(source, decl, "border-radius"): return 18
+    if decl.property_length >= 6 and css_range_equal(source, decl.property_start, 6, "border"): return web_border_field(source, decl)
     if css_property_equal(source, decl, "font"): return WEB_FONT_ALL
     if css_property_equal(source, decl, "font-size"): return 19
     if css_property_equal(source, decl, "font-family"): return 20
@@ -1103,10 +1159,12 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         elif css_value_equal(source, decl, "table-cell") or css_value_equal(source, decl, "table-row-group") or css_value_equal(source, decl, "table-header-group") or css_value_equal(source, decl, "table-footer-group"): result = WEB_BLOCK
     elif field == WEB_MARGIN_ALL or field == WEB_PADDING_ALL: return web_edges(p, start, end, field == WEB_MARGIN_ALL, value, math)
     elif field >= WEB_MARGIN_INLINE and field <= WEB_PADDING_BLOCK: return web_logical_pair(p, start, end, field <= WEB_MARGIN_BLOCK, value, math)
-    elif field == WEB_BORDER_ALL: return web_border(source, decl, value, math)
-    elif field == 17:
-        if css_value_equal(source, decl, "currentcolor"): result = WEB_CURRENT_COLOR
-        else: result = web_color(source, decl)
+    elif field == WEB_BORDER_ALL or (field >= WEB_BORDER_SIDE and field < WEB_BORDER_SIDE + 4):
+        return web_border(p, start, end, &value.values[0], math)
+    elif field >= WEB_BORDER_WIDTHS and field <= WEB_BORDER_COLORS:
+        return web_border_sides(p, start, end, field - WEB_BORDER_WIDTHS, &value.values[0], math)
+    elif field >= WEB_BORDER_WIDTH and field < WEB_BORDER_COLOR + 4:
+        result = web_border_component(p, start, end, (field - WEB_BORDER_WIDTH) / 4, math)
     elif field == WEB_FONT_ALL: return web_font_shorthand(p, start, end, value, math)
     elif field == 19: result = web_font_size(p, start, end, math)
     elif field == 20: result = web_font_family(p, start, end)
@@ -1159,9 +1217,8 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         elif css_value_equal(source, decl, "none"): result = 3
         elif css_value_equal(source, decl, "scale-down"): result = 4
     elif field == 58: result = web_aspect(p, start, end)
-    elif (field >= 3 and field <= 16) or field == 18 or field == 27 or field == 32 or field == 60:
+    elif (field >= 3 and field <= 15) or field == 18 or field == 27 or field == 32 or field == 60:
         result = web_length(p, start, end, math)
-        if field == 16 and web_has_percentage(result): return false
         if (field <= 6 or field == 11 or field == 14) and css_value_equal(source, decl, "auto"): result = WEB_AUTO
         if (field == 12 or field == 60) and css_value_equal(source, decl, "none"): result = WEB_AUTO
         if field == 11 and css_value_equal(source, decl, "fit-content"): result = WEB_FIT
@@ -1336,7 +1393,12 @@ unsafe fn web_choose(state: ptr<WebDeclarations>, value: ptr<WebValue>, rank: i6
         while side < 4:
             web_win(state, start + side, rank, value.values[side])
             side += 1
-    elif value.field == WEB_BORDER_ALL: web_win_series(state, value, rank, 16, 2)
+    elif value.field == WEB_BORDER_ALL or (value.field >= WEB_BORDER_SIDE and value.field < WEB_BORDER_SIDE + 4):
+        for side in 0..4:
+            if value.field != WEB_BORDER_ALL and value.field != WEB_BORDER_SIDE + side: continue
+            for kind in 0..3: web_win(state, WEB_BORDER_WIDTH + kind * 4 + side, rank, value.values[kind])
+    elif value.field >= WEB_BORDER_WIDTHS and value.field <= WEB_BORDER_COLORS:
+        web_win_series(state, value, rank, WEB_BORDER_WIDTH + (value.field - WEB_BORDER_WIDTHS) * 4, 4)
     elif value.field == WEB_FONT_ALL: web_win_series(state, value, rank, 19, 5)
     elif value.field == WEB_GRADIENT_ALL or value.field == WEB_BACKGROUND_ALL:
         web_win_series(state, value, rank, 39, 5)
@@ -1408,7 +1470,7 @@ unsafe fn web_replay_values(state: ptr<WebDeclarations>, content: ptr<WebContent
         if history[i].value.deferred or value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER:
             has_rollback = true
             break
-    let rollback: [105]WebRollback  # WEB_WINNERS
+    let rollback: [117]WebRollback  # WEB_WINNERS
     if has_rollback:
         if count > 1: qsort(history as ptr<char>, count as u64, sizeof(WebCascadeValue) as u64, callback(web_candidate_order))
         state.rollback = &rollback[0]
@@ -1526,7 +1588,6 @@ unsafe fn web_inherited(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>):
         style.invisible = parent.invisible
         style.clip_owner = parent.clip_owner
     style.background = -1
-    style.border_color = WEB_CURRENT_COLOR
     style.display = WEB_INLINE
     style.width = WEB_AUTO
     style.max_width = WEB_AUTO
@@ -1543,6 +1604,8 @@ unsafe fn web_inherited(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>):
     for side in 0..4:
         style.inset[side] = WEB_INSET_AUTO
         style.clip[side] = WEB_INSET_AUTO
+        style.border_width[side] = 3
+        style.border_color[side] = WEB_CURRENT_COLOR
     style.transition[WEB_TRANSITION_FIELDS + WEB_TRANSITION_PROPERTY] = WEB_TRANSITION_IGNORED
     style.transform.origin_x = WEB_TRANSFORM_CENTER
     style.transform.origin_y = WEB_TRANSFORM_CENTER
@@ -1600,8 +1663,7 @@ unsafe fn web_computed_field(style: ptr<BrowserStyle>, field: i64) -> i64:
     if field == 13: return style.min_width
     if field == 14: return style.height
     if field == 15: return style.min_height
-    if field == 16: return style.border
-    if field == 17: return style.border_color
+    if field == 16 or field == 17: return 0  # Former uniform border slots.
     if field == 18: return style.radius
     if field == 19: return style.font
     if field == 20: return style.family
@@ -1644,6 +1706,9 @@ unsafe fn web_computed_field(style: ptr<BrowserStyle>, field: i64) -> i64:
     if field == WEB_VISIBILITY_FIELD: return style.invisible as i64
     if field == WEB_CLIP_FIELD: return style.clipped as i64
     if field >= WEB_CLIP_TOP and field < WEB_CLIP_TOP + 4: return style.clip[field - WEB_CLIP_TOP]
+    if field >= WEB_BORDER_COLOR and field < WEB_BORDER_COLOR + 4: return style.border_color[field - WEB_BORDER_COLOR]
+    if field >= WEB_BORDER_STYLE and field < WEB_BORDER_COLOR: return style.border_style[field - WEB_BORDER_STYLE]
+    if field >= WEB_BORDER_WIDTH and field < WEB_BORDER_STYLE: return web_border_edge(style, field - WEB_BORDER_WIDTH)
     if field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: return style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST]
     return style.inset[field - WEB_TOP_FIELD]
 
@@ -1670,13 +1735,13 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
         if item.rank > 0 or (item.flags & WEB_WIN_NO_HINT) != 0:
             if field == 11: style.width_set = true
             elif field == 14: style.height_set = true
-        if field != 19 and item.rank > 0 and item.value != WEB_VALUE_UNSET:
+        if field != 16 and field != 17 and field != 19 and item.rank > 0 and item.value != WEB_VALUE_UNSET:
             let v: i64 = item.value
             if v == WEB_VALUE_INITIAL or v == WEB_VALUE_INHERIT:
                 let from: ptr<BrowserStyle> = &initial
                 if v == WEB_VALUE_INHERIT and parent != (0 as ptr<BrowserStyle>): from = parent
                 v = web_computed_field(from, field)
-            if (field >= 3 and field <= 16) or field == 18 or field == 23 or field == 27 or field == 32 or field == 38 or field == 60:
+            if (field >= 3 and field <= 15) or field == 18 or field == 23 or field == 27 or field == 32 or field == 38 or field == 60:
                 v = web_bind_length(v, math, style.font, root[0])
             if field == 0: style.color = v
             elif field == 1: style.background = v
@@ -1688,8 +1753,6 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
             elif field == 13: style.min_width = v
             elif field == 14: style.height = v
             elif field == 15: style.min_height = v
-            elif field == 16: style.border = v
-            elif field == 17: style.border_color = v
             elif field == 18: style.radius = v
             elif field == 20: style.family = v
             elif field == 21: style.weight = v as i32
@@ -1729,6 +1792,11 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
             elif field == WEB_VISIBILITY_FIELD: style.invisible = v == 1
             elif field == WEB_CLIP_FIELD: style.clipped = v == 1
             elif field >= WEB_CLIP_TOP and field < WEB_CLIP_TOP + 4: style.clip[field - WEB_CLIP_TOP] = web_bind_offset(v, math, style.font, root[0])
+            elif field >= WEB_BORDER_COLOR and field < WEB_BORDER_COLOR + 4: style.border_color[field - WEB_BORDER_COLOR] = v
+            elif field >= WEB_BORDER_STYLE and field < WEB_BORDER_COLOR: style.border_style[field - WEB_BORDER_STYLE] = v
+            elif field >= WEB_BORDER_WIDTH and field < WEB_BORDER_STYLE:
+                if item.value == WEB_VALUE_INITIAL or (item.value == WEB_VALUE_INHERIT and parent == (0 as ptr<BrowserStyle>)): v = 3
+                style.border_width[field - WEB_BORDER_WIDTH] = web_bind_length(v, math, style.font, root[0])
             elif field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST] = web_bind_length(v, math, style.font, root[0])
             elif field >= WEB_TOP_FIELD and field < WEB_TOP_FIELD + 4:
                 # Unlike nonnegative sizes, inset math is allowed to evaluate below zero.
@@ -1955,7 +2023,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
             web_var_begin(&vars, i)
             pending.storage.len = 0
             candidates.storage.len = 0
-            let winners: [105]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
+            let winners: [117]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
             let inline: [4097]char
             let inline_length: i64 = 0
             if not sheet.block_inline:

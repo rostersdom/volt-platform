@@ -239,9 +239,55 @@ unsafe fn browser_background(cr: ptr<char>, style: ptr<BrowserStyle>, rect: Brow
     cairo_set_source(cr, pattern)
     cairo_paint(cr)
 
+unsafe fn browser_draw_border(cr: ptr<char>, style: ptr<BrowserStyle>, rect: BrowserRect, radius: i64):
+    let widths: [4]i64
+    let inks: [4]i64
+    let same_ink: bool = true
+    let painted: bool = false
+    let thickest: i64 = 0
+    for side in 0..4:
+        widths[side] = web_border_edge(style, side)
+        inks[side] = style.border_color[side]
+        if inks[side] == WEB_CURRENT_COLOR: inks[side] = style.color
+        if widths[side] > 0 and inks[side] >= 0: painted = true
+        if inks[side] != inks[0]: same_ink = false
+        thickest = max(thickest, widths[side])
+    if not painted: return
+    let right: i64 = rect.x + rect.w
+    let bottom: i64 = rect.y + rect.h
+    let left_edge: i64 = min(right, rect.x + widths[3])
+    let top_edge: i64 = min(bottom, rect.y + widths[0])
+    let right_edge: i64 = max(left_edge, right - widths[1])
+    let bottom_edge: i64 = max(top_edge, bottom - widths[2])
+    let inside: BrowserRect = BrowserRect(left_edge, top_edge, right_edge - left_edge, bottom_edge - top_edge)
+    cairo_save(cr)
+    defer cairo_restore(cr)
+    cairo_set_fill_rule(cr, CAIRO_FILL_EVEN_ODD)
+    browser_box_path(cr, rect, radius)
+    # shortcut: unequal rounded borders use one inner radius until elliptical corners are supported.
+    if inside.w > 0 and inside.h > 0: browser_box_path(cr, inside, max(0, radius - thickest))
+    if same_ink:
+        web_color_source(cr, inks[0])
+        cairo_fill(cr)
+        return
+    cairo_clip(cr)
+    let outer_x: [4]i64 = [rect.x, right, right, rect.x]
+    let outer_y: [4]i64 = [rect.y, rect.y, bottom, bottom]
+    let inner_x: [4]i64 = [left_edge, right_edge, right_edge, left_edge]
+    let inner_y: [4]i64 = [top_edge, top_edge, bottom_edge, bottom_edge]
+    for side in 0..4:
+        if widths[side] == 0 or inks[side] < 0: continue
+        let next: i64 = (side + 1) % 4
+        cairo_move_to(cr, outer_x[side] as f64, outer_y[side] as f64)
+        cairo_line_to(cr, outer_x[next] as f64, outer_y[next] as f64)
+        cairo_line_to(cr, inner_x[next] as f64, inner_y[next] as f64)
+        cairo_line_to(cr, inner_x[side] as f64, inner_y[side] as f64)
+        cairo_close_path(cr)
+        web_color_source(cr, inks[side])
+        cairo_fill(cr)
+
 unsafe fn browser_draw_visual_box(cr: ptr<char>, style: ptr<BrowserStyle>, rect: BrowserRect, clip: BrowserRect, skip_background: bool, shadow_budget: ptr<i64>, math: ptr<WebMathView>):
     if rect.w <= 0 or rect.h <= 0: return
-    let border: i64 = web_pixels(style.border, rect.w, math)
     let radius: i64 = web_pixels(style.radius, rect.w, math)
     browser_shadow(cr, style, rect, radius, clip, shadow_budget)
     if rect.y >= clip.y + clip.h or rect.y + rect.h <= clip.y or rect.x >= clip.x + clip.w or rect.x + rect.w <= clip.x: return
@@ -251,18 +297,7 @@ unsafe fn browser_draw_visual_box(cr: ptr<char>, style: ptr<BrowserStyle>, rect:
         cairo_clip(cr)
         browser_background(cr, style, rect)
         cairo_restore(cr)
-    if border > 0 and style.border_color != -1:
-        let ink: i64 = style.border_color
-        if ink == WEB_CURRENT_COLOR: ink = style.color
-        if ink < 0: return
-        cairo_save(cr)
-        cairo_set_fill_rule(cr, CAIRO_FILL_EVEN_ODD)
-        browser_box_path(cr, rect, radius)
-        let inside: BrowserRect = BrowserRect(rect.x + border, rect.y + border, rect.w - border * 2, rect.h - border * 2)
-        if inside.w > 0 and inside.h > 0: browser_box_path(cr, inside, max(0, radius - border))
-        web_color_source(cr, ink)
-        cairo_fill(cr)
-        cairo_restore(cr)
+    browser_draw_border(cr, style, rect, radius)
 
 unsafe fn browser_draw_replaced(cr: ptr<char>, frame: BrowserVideoFrame, rect: BrowserRect, border: BrowserRect, radius: i64, fit: i64):
     cairo_save(cr)

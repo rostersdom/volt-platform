@@ -23,6 +23,11 @@ REFTESTS = (
     ("css-cascade/all-prop-inherit-color.html", "css-cascade/reference/ref-green-text.html"),
     ("css-conditional/at-supports-010.html", "css-conditional/at-supports-001-ref.html"),
     ("CSS2/positioning/position-relative-032.xht", "CSS2/positioning/position-relative-032-ref.xht"),
+    *((f"CSS2/borders/{name}.xht", f"CSS2/borders/{reference}-ref.xht") for name, reference in (
+        ("border-top-005", "border-top-005"), ("border-left-005", "border-left-005"),
+        ("border-right-006", "border-right-001"), ("border-bottom-006", "border-bottom-001"),
+        *((f"border-width-{n:03d}", f"border-width-{n:03d}") for n in (2, 3, 4, 6)),
+    )),
     *((f"css-values/q-unit-case-insensitivity-{n:03d}.html", "reference/ref-filled-green-100px-square.xht") for n in (1, 2)),
     *((f"css-masking/clip/clip-absolute-positioned-{n:03d}.html", "css-masking/clip/reference/clip-absolute-positioned-ref.html") for n in (1, 2)),
     *((f"css-masking/clip/clip-negative-values-{n:03d}.html", f"css-masking/clip/reference/clip-{suffix}-ref.html")
