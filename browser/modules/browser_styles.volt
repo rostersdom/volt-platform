@@ -1232,19 +1232,42 @@ unsafe fn web_supports_declaration(p: ptr<char>, left: i64, right: i64) -> i64:
     let next: i64 = left
     let declaration: CssDeclaration
     if css_read_declaration(p, &next, right, &declaration) != 0 or next != right: return 0
+    return web_supports_value(p as string, &declaration)
+
+unsafe fn web_supports_value(source: string, declaration: ptr<CssDeclaration>) -> i64:
+    let at: i64 = declaration.value_start
+    let end: i64 = at + declaration.value_length
+    if css_scan_delimiter(source as ptr<char>, &at, end, '\0', '\0', true) != end: return 0
     let value: WebValue
     let math: Buffer<WebMathNode>
     defer buffer_free(&math)
-    web_preflight_value(p as string, &declaration, &value, &math)
+    web_preflight_value(source, declaration, &value, &math)
     if value.field == WEB_CUSTOM_PROPERTY: return 1
     if value.field < 0: return 0
     # These values establish margin boundaries, but their other layout/paint effects are not implemented.
     if value.field == WEB_CONTAIN_FIELD or value.field == WEB_FLOAT_FIELD or value.field == WEB_OVERFLOW_ALL or value.field == WEB_OVERFLOW_X or value.field == WEB_OVERFLOW_Y: return 0
     # Incomplete display modes are not feature support, even when their margin boundary works.
     if value.field == 2 and not value.deferred:
-        let source: string = p as string
-        if value.values[0] == WEB_FLOW_ROOT or css_value_equal(source, &declaration, "inline-block") or css_value_equal(source, &declaration, "list-item"): return 0
+        if value.values[0] == WEB_FLOW_ROOT or css_value_equal(source, declaration, "inline-block") or css_value_equal(source, declaration, "list-item"): return 0
     return 1
+
+unsafe fn web_supports_api(p: ptr<char>, length: i64, property: i64) -> i64:
+    if property < 0:
+        if web_supports_condition(p, 0, length) > 0: return 1
+        let first: i64 = css_trivia(p, 0, length)
+        if first < 0: return 0
+        if web_supports_declaration(p, first, css_value_end(p, first, length)) > 0: return 1
+        return 0
+    if property == 0 or property >= length or p[property] != ':' or not css_ident_start(p, 0, property): return 0
+    for i in 0..property:
+        if not css_ident_byte(p[i]): return 0
+    let at: i64 = 0
+    let decl: CssDeclaration
+    if css_read_declaration(p, &at, length, &decl) != 0 or at != length or decl.important: return 0
+    let delimiter: i64 = 0
+    if css_find_delimiter(p, &delimiter, length, ';', ';') != length: return 0
+    if not web_var_declaration_valid(p, decl.value_start, decl.value_start + decl.value_length): return 0
+    return web_supports_value(p as string, &decl)
 
 unsafe fn web_win(state: ptr<WebDeclarations>, field: i64, rank: i64, value: i64):
     let item: ptr<WebWinner> = &state.style[field]

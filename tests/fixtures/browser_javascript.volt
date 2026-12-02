@@ -21,6 +21,18 @@ unsafe fn verify_click_wire():
         panic("JS split frame header was not retained")
     if write(pair[1] as i64, data + 1, 23) != 23 or browser_js_poll_click(&js, &click, &reply) != 1 or not reply.prevent_default:
         panic("JS split frame did not finish")
+    click.received = 0
+    let probe: [2]i64 = [-17, 5]
+    let wire: ptr<char> = (&probe[0]) as ptr<char>
+    if write(pair[1] as i64, wire, 16) != 16 or browser_js_poll_click(&js, &click, &reply) != 0:
+        panic("JS CSS probe should wait for its value")
+    if write(pair[1] as i64, "color:red" as ptr<char>, 9) != 9 or browser_js_poll_click(&js, &click, &reply) != 0:
+        panic("JS CSS probe should wait for its final reply")
+    let answer: i64 = 0
+    if __volt_js_nonblock(pair[1] as i64) != 0 or read(pair[1] as i64, (&answer) as ptr<char>, 8) != 8 or answer != 1:
+        panic("JS CSS probe did not send the support result")
+    if write(pair[1] as i64, data, 24) != 24 or browser_js_poll_click(&js, &click, &reply) != 1 or not reply.prevent_default:
+        panic("JS CSS probe did not resume the original reply")
     let malformed: [7]i64 = [0, 0, 5, 1, 65, 0, 0]
     # A legal first edit followed by a truncated record must not be applied.
     if browser_js_parse_reply(&js, (&malformed[0]) as ptr<char>, 34, &reply) >= 0 or reply.text != (0 as ptr<CssTextOverrides>):
@@ -37,7 +49,7 @@ unsafe fn expect_flow(page: ptr<BrowserPage>, expected: string):
 unsafe fn wait_click(controls: ptr<BrowserControls>, controller: ptr<BrowserNavigationController>):
     if controls.script_click.pid <= 0: panic("click was not queued asynchronously")
     while controls.script_click.pid > 0:
-        if not browser_poll_script_click(controls, controller): sdl_delay(1)
+        if not browser_poll_script_click(controls, controller): browser_wait_idle(controls, controller)
 
 unsafe fn click_label(controls: ptr<BrowserControls>, controller: ptr<BrowserNavigationController>, canvas: ptr<BrowserCanvas>, label: string):
     let pane: BrowserRect = chrome_page(controls)

@@ -4,7 +4,13 @@ var run = document.getElementById('run');
 out.textContent = 'Ready🙂';
 run.addEventListener('click', function(e){e.preventDefault(); throw new Error('listener error');});
 function removed() { count += 100; }
-function increment() { count++; out.textContent = 'Нажатий: ' + count + '🙂'; }
+function increment() {
+    for (var i = 0; i < 8; i++) {
+        if (!CSS.supports('color', 'green') || CSS.supports('display', 'inline-grid')) throw new Error('CSS click');
+    }
+    count++;
+    out.textContent = 'Нажатий: ' + count + '🙂';
+}
 run.addEventListener('click', removed);
 run.addEventListener('click', increment);
 run.removeEventListener('click', removed);

@@ -16,19 +16,33 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { ELEMENTS = 64, ID_BYTES = 256, TEXT_BYTES = 4096, SCRIPTS = 16, CODE_BYTES = 65536 };
+enum { ELEMENTS = 64, ID_BYTES = 256, TEXT_BYTES = 4096, SCRIPTS = 16, CODE_BYTES = 65536,
+       CSS_QUERY_BYTES = 4096 };
 static struct { int64_t node, length; int modified; unsigned char text[TEXT_BYTES]; } elements[ELEMENTS];
 static size_t element_count;
 static char code[CODE_BYTES + 1];
 static int dirty;
+static int css_enabled;
 
 static const char bootstrap[] =
-    "(function(record, agent) {'use strict';"
-    "var create=Object.create, define=Object.defineProperty, str=String;"
+    "(function(record, agent, probe) {'use strict';"
+    "var create=Object.create, define=Object.defineProperty, str=String, typeError=TypeError;"
     "var apply=Function.prototype.call.bind(Function.prototype.apply);"
     "var ids=create(null), nodes=create(null), api=create(null);"
     "var navigator=create(null);define(navigator,'userAgent',{value:agent,enumerable:true});"
     "define(this,'navigator',{value:Object.freeze(navigator),enumerable:true});"
+    "if(probe){"
+    " var css={supports:function supports(property){"
+    "   if(new.target)throw new typeError('CSS.supports is not a constructor');"
+    "   if(arguments.length===0)throw new typeError('CSS.supports requires an argument');"
+    "   if(typeof property==='symbol')throw new typeError('Expected a string');"
+    "   var first=str(property);"
+    "   if(arguments.length===1)return probe(first);"
+    "   if(typeof arguments[1]==='symbol')throw new typeError('Expected a string');"
+    "   return probe(first,str(arguments[1]));"
+    " }};"
+    " define(this,'CSS',{value:css,writable:true,configurable:true,enumerable:true});"
+    "}"
     "var failed=false;"
     "function invoke(fn,target,ev){try{apply(fn,target,[ev]);}catch(e){failed=true;}}"
     "function listeners(target) {"
@@ -97,6 +111,22 @@ static int64_t receive_word(int64_t min, int64_t max) {
 }
 
 static void send_word(int64_t value) { io_exact(&value, sizeof(value), 1); }
+
+static int css_query(const char *first, size_t length, const char *second, size_t value_length) {
+    if (length > CSS_QUERY_BYTES || value_length > CSS_QUERY_BYTES ||
+        length + value_length + (second != NULL) > CSS_QUERY_BYTES ||
+        length + value_length == 0 || memchr(first, 0, length) ||
+        (second && memchr(second, 0, value_length))) return 0;
+    send_word(-(int64_t)(8 + length + value_length + (second != NULL)));
+    send_word(second ? (int64_t)length : -1);
+    io_exact((void *)first, length, 1);
+    if (second) {
+        char colon = ':';
+        io_exact(&colon, 1, 1);
+        io_exact((void *)second, value_length, 1);
+    }
+    return (int)receive_word(0, 1);
+}
 
 static void save_text(unsigned slot, const void *text, size_t size) {
     elements[slot].modified = 1;
@@ -174,6 +204,25 @@ static duk_ret_t record_text(duk_context *ctx) {
     save_text(slot, out.bytes, out.used);
     return 0;
 }
+
+static duk_ret_t probe_css(duk_context *ctx) {
+    duk_idx_t count = duk_get_top(ctx);
+    duk_size_t length, value_length = 0;
+    duk_require_lstring(ctx, 0, &length);
+    if (count > 1) duk_require_lstring(ctx, 1, &value_length);
+    struct utf8_text property = {0}, value = {0};
+    if (length > CSS_QUERY_BYTES * 2 || value_length > CSS_QUERY_BYTES * 2) {
+        duk_push_false(ctx);
+        return 1;
+    }
+    duk_decode_string(ctx, 0, utf8_char, &property);
+    if (count > 1) duk_decode_string(ctx, 1, utf8_char, &value);
+    if (property.pending) utf8_append(&property, 0xfffd);
+    if (value.pending) utf8_append(&value, 0xfffd);
+    duk_push_boolean(ctx, css_query((const char *)property.bytes, property.used,
+                     count > 1 ? (const char *)value.bytes : NULL, value.used));
+    return 1;
+}
 #endif
 
 static int isolate(void) {
@@ -214,29 +263,48 @@ static JSContext *ctx;
 static JSRuntime *runtime;
 static JSValue api;
 
+/* Shared bounded CSSOMString/text conversion; no surrogate bytes cross IPC. */
+static int quickjs_text(JSContext *context, JSValueConst value, struct utf8_text *out) {
+    int64_t units;
+    if (JS_GetLength(context, value, &units) < 0) return -1;
+    if (units > TEXT_BYTES) return 0;
+    size_t n;
+    const uint16_t *s = JS_ToCStringLenUTF16(context, &n, value);
+    if (!s) return -1;
+    for (size_t i = 0; i < n && out->used <= TEXT_BYTES; i++) {
+        unsigned cp = s[i];
+        if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < n && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff)
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (s[++i] - 0xdc00);
+        utf8_append(out, cp);
+    }
+    JS_FreeCStringUTF16(context, s);
+    return out->used <= TEXT_BYTES;
+}
+
 static JSValue record_text(JSContext *context, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
     if (argc != 2 || JS_VALUE_GET_TAG(argv[0]) != JS_TAG_INT || !JS_IsString(argv[1]))
         return JS_ThrowTypeError(context, "Invalid text edit");
     unsigned slot = (unsigned)JS_VALUE_GET_INT(argv[0]);
     if (slot >= element_count) return JS_ThrowRangeError(context, "Invalid text slot");
-    int64_t units;
-    if (JS_GetLength(context, argv[1], &units) < 0) return JS_EXCEPTION;
-    if (units > TEXT_BYTES) return JS_ThrowRangeError(context, "Text exceeds the DOM limit");
-    size_t n;
-    const uint16_t *s = JS_ToCStringLenUTF16(context, &n, argv[1]);
-    if (!s) return JS_EXCEPTION;
     struct utf8_text out = {0};
-    for (size_t i = 0; i < n && out.used <= TEXT_BYTES; i++) {
-        unsigned cp = s[i];
-        if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < n && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff)
-            cp = 0x10000 + ((cp - 0xd800) << 10) + (s[++i] - 0xdc00);
-        utf8_append(&out, cp);
-    }
-    JS_FreeCStringUTF16(context, s);
-    if (out.used > TEXT_BYTES) return JS_ThrowRangeError(context, "Text exceeds the DOM limit");
+    int status = quickjs_text(context, argv[1], &out);
+    if (status < 0) return JS_EXCEPTION;
+    if (!status) return JS_ThrowRangeError(context, "Text exceeds the DOM limit");
     save_text(slot, out.bytes, out.used);
     return JS_UNDEFINED;
+}
+
+static JSValue probe_css(JSContext *context, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    if (!argc || !JS_IsString(argv[0]) || (argc > 1 && !JS_IsString(argv[1]))) return JS_FALSE;
+    struct utf8_text property = {0}, value = {0};
+    int status = quickjs_text(context, argv[0], &property);
+    if (status > 0 && argc > 1) status = quickjs_text(context, argv[1], &value);
+    if (status < 0) return JS_EXCEPTION;
+    if (!status) return JS_FALSE;
+    return JS_NewBool(context, css_query((const char *)property.bytes, property.used,
+                      argc > 1 ? (const char *)value.bytes : NULL, value.used));
 }
 
 static int engine_init(const char *agent) {
@@ -255,12 +323,14 @@ static int engine_init(const char *agent) {
     JS_FreeValue(ctx, error);
     JSValue fn = JS_Eval(ctx, bootstrap, sizeof(bootstrap) - 1, "<volt-dom>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(fn)) return 1;
-    JSValue args[] = {JS_NewCFunction(ctx, record_text, "record", 2), JS_NewString(ctx, agent)};
-    if (JS_IsException(args[0]) || JS_IsException(args[1])) return 1;
-    api = JS_Call(ctx, fn, global, 2, args);
+    JSValue args[] = {JS_NewCFunction(ctx, record_text, "record", 2), JS_NewString(ctx, agent),
+                      css_enabled ? JS_NewCFunction(ctx, probe_css, "supports", 2) : JS_UNDEFINED};
+    if (JS_IsException(args[0]) || JS_IsException(args[1]) || JS_IsException(args[2])) return 1;
+    api = JS_Call(ctx, fn, global, 3, args);
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, args[0]);
     JS_FreeValue(ctx, args[1]);
+    JS_FreeValue(ctx, args[2]);
     if (JS_IsException(api)) return 1;
     int ok = JS_SetPropertyStr(ctx, global, "document", JS_GetPropertyStr(ctx, api, "document")) >= 0 &&
              JS_SetPropertyStr(ctx, global, "window", JS_DupValue(ctx, global)) >= 0;
@@ -309,8 +379,8 @@ static int drain_jobs(void) {
     return errors;
 }
 
-static int engine_eval(size_t n) {
-    JSValue result = JS_Eval(ctx, code, n, "<inline>", JS_EVAL_TYPE_GLOBAL);
+static int engine_eval(const char *script, size_t n) {
+    JSValue result = JS_Eval(ctx, script, n, "<inline>", JS_EVAL_TYPE_GLOBAL);
     int errors = check_exception(ctx, JS_IsException(result));
     JS_FreeValue(ctx, result);
     return errors | drain_jobs();
@@ -352,7 +422,9 @@ static int engine_init(const char *agent) {
     duk_push_global_object(ctx);
     duk_push_c_function(ctx, record_text, 2);
     duk_push_string(ctx, agent);
-    if (duk_pcall_method(ctx, 2)) return 1;
+    if (css_enabled) duk_push_c_function(ctx, probe_css, DUK_VARARGS);
+    else duk_push_undefined(ctx);
+    if (duk_pcall_method(ctx, 3)) return 1;
     duk_push_heap_stash(ctx);
     duk_dup(ctx, -2);
     duk_put_prop_string(ctx, -2, "volt");
@@ -379,8 +451,8 @@ static int engine_add(unsigned slot, const char *id, size_t id_len, const char *
     return status;
 }
 
-static int engine_eval(size_t n) {
-    int error = duk_pcompile_lstring(ctx, 0, code, n) || duk_pcall(ctx, 0);
+static int engine_eval(const char *script, size_t n) {
+    int error = duk_pcompile_lstring(ctx, 0, script, n) || duk_pcall(ctx, 0);
     duk_pop(ctx);
     return error;
 }
@@ -411,6 +483,7 @@ int main(int argc, char **argv) {
     /* libc's default local timezone may try to open a file on the first Date call. */
     if (setenv("TZ", "UTC0", 1)) return 1;
     tzset();
+    css_enabled = argc == 3 && !strcmp(argv[2], "--css-supports-v1");
     /* No bytes from a document are read until the sandbox is installed. */
     if (isolate() || engine_init(argc > 1 ? argv[1] : "")) return 1;
     if (receive_word(1, 1) != 1) return 1; /* IPC version */
@@ -425,14 +498,22 @@ int main(int argc, char **argv) {
         io_exact(text_bytes, text, 0);
         if (engine_add((unsigned)i, id_text, id, text_bytes, text)) return 1;
     }
-    size_t budget = CODE_BYTES;
-    int errors = 0;
+    size_t lengths[SCRIPTS], used = 0;
+    /* Drain the initial batch before any script can send a synchronous CSS query. */
     for (size_t i = 0; i < scripts; i++) {
-        size_t n = (size_t)receive_word(1, (int64_t)budget);
-        budget -= n;
-        io_exact(code, n, 0);
-        code[n] = '\0';
-        errors |= engine_eval(n);
+        lengths[i] = (size_t)receive_word(1, (int64_t)(CODE_BYTES - used));
+        io_exact(code + used, lengths[i], 0);
+        used += lengths[i];
+    }
+    int errors = 0;
+    used = 0;
+    for (size_t i = 0; i < scripts; i++) {
+        size_t n = lengths[i];
+        char saved = code[used + n];
+        code[used + n] = '\0';
+        errors |= engine_eval(code + used, n);
+        code[used + n] = saved;
+        used += n;
     }
     errors |= engine_ready();
     reply(errors, 0);

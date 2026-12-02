@@ -535,6 +535,9 @@ unsafe fn browser_script_click(c: ptr<BrowserControls>, controller: ptr<BrowserN
     click.sent = 0
     click.received = 0
     click.length = 0
+    click.probes = 0
+    click.probe_sent = 0
+    click.probe_ready = false
     c.script_owner = page.storage
     browser_copy_address(&c.script_href[0], href)
     return true
@@ -570,6 +573,12 @@ unsafe fn browser_poll_script_click(c: ptr<BrowserControls>, controller: ptr<Bro
     if reply.script_error: js.notice = 1
     if not reply.prevent_default: browser_script_follow_link(c, page)
     return true
+
+unsafe fn browser_wait_idle(c: ptr<BrowserControls>, controller: ptr<BrowserNavigationController>):
+    let click: ptr<BrowserJsClick> = &c.script_click
+    let js: ptr<BrowserJs> = &controller.active_page.storage.js
+    if click.pid > 0 and js.pid == click.pid: browser_js_wait_click(js, click)
+    else: sdl_delay(16)
 
 unsafe fn browser_handle_click(c: ptr<BrowserControls>, controller: ptr<BrowserNavigationController>, canvas: ptr<BrowserCanvas>, event: SdlInputEvent) -> bool:
     if event.button != SDL_BUTTON_LEFT: return false
@@ -846,7 +855,7 @@ unsafe fn browser_run_window(controller: ptr<BrowserNavigationController>, initi
             browser_cursor(&c, hand, text_cursor)
             if browser_draw_frame(renderer, &canvas, controller, &c) < 0: return 1
         elif events.event_count == 0:
-            sdl_delay(16)
+            browser_wait_idle(&c, controller)
     return 0
 
 # Independent tab state. Each opened slot owns its DOM, layout, scroll position,
@@ -1163,5 +1172,5 @@ unsafe fn browser_run_session(session: ptr<BrowserSession>, initial: string) -> 
             browser_session_sync(session)
             if browser_draw_frame(renderer, &canvas, &current.controller, &current.controls) < 0: return 1
         elif events.event_count == 0:
-            sdl_delay(16)
+            browser_wait_idle(&current.controls, &current.controller)
     return 0

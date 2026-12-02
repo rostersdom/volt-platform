@@ -4,12 +4,15 @@ use process
 use http
 use fs
 use browser_identity
+use browser_styles
 
 const BROWSER_JS_INIT_MS: i64 = 750
 const BROWSER_JS_CLICK_MS: i64 = 100
 const BROWSER_JS_SCRIPT_LIMIT: i64 = 16
 const BROWSER_JS_CODE_BYTES: i64 = 65536
 const BROWSER_JS_REPLY_LIMIT: i64 = 16 + CSS_TEXT_OVERRIDE_LIMIT * (16 + CSS_OVERRIDE_BYTES)
+const BROWSER_JS_CSS_BYTES: i64 = 4096
+const BROWSER_JS_CSS_QUERIES: i64 = 256
 const BROWSER_JS_POLICY: i64 = 3
 const BROWSER_JS_WORKERS: i64 = 8
 const JS_SLOT_FREE: i32 = 0
@@ -56,6 +59,10 @@ struct BrowserJsClick:
     received: i64
     length: i64
     frame: ByteBuffer
+    probes: i64
+    probe_reply: i64
+    probe_sent: i64
+    probe_ready: bool
 
 struct BrowserJsScripts:
     frames: ByteBuffer
@@ -289,8 +296,8 @@ unsafe fn browser_worker_helper(name: string) -> i64:
 unsafe fn browser_js_spawn(js: ptr<BrowserJs>) -> i64:
     let worker: BrowserWorker
     let agent: string = browser_user_agent()
-    let status: i64 = browser_worker_spawn("volt-js-modern", -1, agent, &worker)
-    if status == -2: status = browser_worker_spawn("volt-js", -1, agent, &worker)
+    let status: i64 = browser_worker_spawn_extra("volt-js-modern", -1, agent, "--css-supports-v1", &worker)
+    if status == -2: status = browser_worker_spawn_extra("volt-js", -1, agent, "--css-supports-v1", &worker)
     if status < 0: return status
     js.pid = worker.pid
     js.child = worker.child
@@ -298,6 +305,9 @@ unsafe fn browser_js_spawn(js: ptr<BrowserJs>) -> i64:
     return 0
 
 unsafe fn browser_worker_spawn(name: string, input: i64, argument: string, worker: ptr<BrowserWorker>) -> i64:
+    return browser_worker_spawn_extra(name, input, argument, "", worker)
+
+unsafe fn browser_worker_spawn_extra(name: string, input: i64, argument: string, extra: string, worker: ptr<BrowserWorker>) -> i64:
     let helper: i64 = browser_worker_helper(name)
     if helper < 0: return helper
     defer close(helper)
@@ -306,9 +316,10 @@ unsafe fn browser_worker_spawn(name: string, input: i64, argument: string, worke
         media = __volt_js_dup(input)
         if media < 0: return media
     defer browser_worker_close_input(media)
-    let args: [3]ptr<char>
+    let args: [4]ptr<char>
     args[0] = name as ptr<char>
     if argument != "": args[1] = argument as ptr<char>
+    if extra != "": args[2] = extra as ptr<char>
     let env: [1]ptr<char>
     let pair: [2]i32
     let status: i64 = __volt_js_socketpair(&pair[0])
@@ -357,15 +368,35 @@ unsafe fn browser_js_read(js: ptr<BrowserJs>, bytes: ptr<char>, length: i64, tim
     return true
 
 unsafe fn browser_js_read_reply(js: ptr<BrowserJs>, time: ptr<HttpTransfer>, reply: ptr<BrowserJsReply>) -> i64:
-    let length: i64 = 0
-    if not browser_js_read(js, (&length) as ptr<char>, 8, time): return -5
-    if length < 16 or length > BROWSER_JS_REPLY_LIMIT: return -22
     let frame: ByteBuffer
     defer bytes_free(&frame)
-    if bytes_reserve(&frame, length) < 0: return -12
-    let data: ptr<char> = frame.data as ptr<char>
-    if not browser_js_read(js, data, length, time): return -5
-    return browser_js_parse_reply(js, data, length, reply)
+    for probe in 0..BROWSER_JS_CSS_QUERIES + 1:
+        let length: i64 = 0
+        if not browser_js_read(js, (&length) as ptr<char>, 8, time): return -5
+        let size: i64 = browser_js_reply_size(length)
+        if size < 0: return size
+        if bytes_reserve(&frame, size + 1) < 0: return -12
+        let data: ptr<char> = frame.data as ptr<char>
+        if not browser_js_read(js, data, size, time): return -5
+        if length >= 0: return browser_js_parse_reply(js, data, size, reply)
+        if probe == BROWSER_JS_CSS_QUERIES: return -7
+        let answer: i64 = browser_js_css_probe(data, size)
+        if answer < 0: return answer
+        if not browser_js_send(js, (&answer) as ptr<char>, 8, time): return -5
+    return -7
+
+# CSS probes use a negative size; old workers still speak the unchanged reply format.
+fn browser_js_reply_size(length: i64) -> i64:
+    if length >= 16 and length <= BROWSER_JS_REPLY_LIMIT: return length
+    if length <= -9 and length >= 0 - (8 + BROWSER_JS_CSS_BYTES): return 0 - length
+    return -22
+
+unsafe fn browser_js_css_probe(data: ptr<char>, size: i64) -> i64:
+    let length: i64 = size - 8
+    let property: i64 = (data as ptr<i64>)[0]
+    if property < -1 or property >= length or not browser_js_valid_text(data + 8, length): return -22
+    data[size] = '\0'
+    return web_supports_api(data + 8, length, property)
 
 unsafe fn browser_js_parse_reply(js: ptr<BrowserJs>, data: ptr<char>, length: i64, reply: ptr<BrowserJsReply>) -> i64:
     if length < 16 or length > BROWSER_JS_REPLY_LIMIT: return -22
@@ -560,20 +591,51 @@ unsafe fn browser_js_poll_click(js: ptr<BrowserJs>, click: ptr<BrowserJsClick>, 
         if n <= 0: return -5
         click.sent += n
         if click.sent < size: return 0
-    if click.received < 8:
-        let n: i64 = read(js.fd, ((&click.length) as ptr<char>) + click.received, 8 - click.received)
+    # Limit CSS parsing per UI iteration. An idle window waits on the worker's fd.
+    for step in 0..4:
+        if http_remaining_ms(click.deadline) < 0: return HTTP_TIMEOUT
+        if click.received < 8:
+            let n: i64 = read(js.fd, ((&click.length) as ptr<char>) + click.received, 8 - click.received)
+            if n == -4 or n == HTTP_EAGAIN: return 0
+            if n <= 0: return -5
+            click.received += n
+            if click.received < 8: return 0
+            let size: i64 = browser_js_reply_size(click.length)
+            if size < 0: return size
+            if bytes_reserve(&click.frame, size + 1) < 0: return -12
+        let size: i64 = abs(click.length)
+        let used: i64 = click.received - 8
+        if used < size:
+            let n: i64 = read(js.fd, click.frame.data + used, size - used)
+            if n == -4 or n == HTTP_EAGAIN: return 0
+            if n <= 0: return -5
+            click.received += n
+            if click.received - 8 < size: return 0
+        if click.length >= 0:
+            let status: i64 = browser_js_parse_reply(js, click.frame.data as ptr<char>, size, reply)
+            if status < 0: return status
+            return 1
+        if not click.probe_ready:
+            if click.probes == BROWSER_JS_CSS_QUERIES: return -7
+            click.probe_reply = browser_js_css_probe(click.frame.data as ptr<char>, size)
+            if click.probe_reply < 0: return click.probe_reply
+            click.probe_ready = true
+        let answer: ptr<u8> = (&click.probe_reply) as ptr<u8>
+        let n: i64 = __volt_http_send(js.fd, answer + click.probe_sent, 8 - click.probe_sent)
         if n == -4 or n == HTTP_EAGAIN: return 0
         if n <= 0: return -5
-        click.received += n
-        if click.received < 8: return 0
-        if click.length < 16 or click.length > BROWSER_JS_REPLY_LIMIT: return -22
-        if bytes_reserve(&click.frame, click.length) < 0: return -12
-    let used: i64 = click.received - 8
-    let n: i64 = read(js.fd, click.frame.data + used, click.length - used)
-    if n == -4 or n == HTTP_EAGAIN: return 0
-    if n <= 0: return -5
-    click.received += n
-    if click.received - 8 < click.length: return 0
-    let status: i64 = browser_js_parse_reply(js, click.frame.data as ptr<char>, click.length, reply)
-    if status < 0: return status
-    return 1
+        click.probe_sent += n
+        if click.probe_sent < 8: return 0
+        click.probes += 1
+        click.probe_sent = 0
+        click.probe_ready = false
+        click.received = 0
+    return 0
+
+unsafe fn browser_js_wait_click(js: ptr<BrowserJs>, click: ptr<BrowserJsClick>):
+    let remaining: i64 = http_remaining_ms(click.deadline)
+    if remaining < 0: return
+    let events: i64 = HTTP_POLLIN
+    if click.sent < 8 * (click.request[0] + 1) or click.probe_ready: events = HTTP_POLLOUT
+    let fd: EventPollFd = EventPollFd(js.fd as i32, events as i16, 0 as i16)
+    __volt_event_poll(&fd, 1, min(16, remaining))

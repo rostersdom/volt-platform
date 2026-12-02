@@ -150,6 +150,49 @@ document.getElementById('out').textContent = navigator.userAgent;
         self.assertEqual(result.stdout, self.render(self.html("identity-reference", "<p>Volt</p>")).stdout)
         self.assertNotEqual(result.stdout, self.render(page).stdout)
 
+    def test_css_supports_uses_native_selectors_and_declaration_grammar(self):
+        page = self.html("supports", '''<p id="out">Fallback</p><script>
+if (CSS.supports.length !== 1 || CSS.supports.name !== 'supports') throw new Error('CSS API shape');
+var outcomes = [
+    CSS.supports('WIDTH', 'calc(20px + 1px)'),
+    CSS.supports('color: red'),
+    CSS.supports('(display: grid) and selector(div:has(> span))'),
+    CSS.supports('--tone', 'var(--base, red)'),
+    CSS.supports('not (invalid-property: x)'),
+    CSS.supports('color', 'red !important'),
+    CSS.supports(' width', '5px'),
+    CSS.supports('color:blue', 'red'),
+    CSS.supports('selector(:is(div, :unknown))'),
+    CSS.supports('color', 'red; color: blue'),
+    CSS.supports('color', 'var(--tone) ]'),
+    CSS.supports('color', 'var(--tone, ])'),
+    CSS.supports('color: var(--tone) ]'),
+    CSS.supports('color: red !important'),
+    CSS.supports('width', 'red'),
+    CSS.supports('display', 'inline-grid'),
+    CSS.supports('selector(.🙂)'),
+    CSS.supports('selector(.\\uD800)'),
+    CSS.supports({toString: function() {return 'width';}}, '1px'),
+    CSS.supports('color', '\\x00red'),
+    CSS.supports('--tone', '\\x00'),
+    CSS.supports('color', new Array(4097).join('x') + 'red')
+];
+if (outcomes.join() !== [true,true,true,true,true,false,false,false,false,false,false,false,false,true,false,false,true,true,true,false,true,false].join()) {
+    throw new Error('feature result');
+}
+var threw = false;
+try { CSS.supports(); } catch (error) { threw = error instanceof TypeError; }
+if (!threw) throw new Error('missing arguments');
+threw = false;
+try { new CSS.supports('color', 'red'); } catch (error) { threw = error instanceof TypeError; }
+if (!threw) throw new Error('CSS.supports should not construct objects');
+</script><script>
+document.getElementById('out').textContent = 'Native CSS supports';
+</script>''')
+        result = self.render(page, scripts=True)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout, self.render(self.html("supports-reference", "<p>Native CSS supports</p>")).stdout)
+
     def test_same_origin_script_is_only_requested_with_opt_in(self):
         routes = {
             "/page": html_response('<p id="out">Fallback</p><script src="/script.js"></script>'),
