@@ -144,6 +144,7 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_nth_child_filters_siblings_and_uses_the_list_specificity
           --require-test browser_visual.BrowserVisual.test_media_ranges_use_both_viewport_axes
           --require-test browser_visual.BrowserVisual.test_selector_lists_reject_invalid_arms_and_ignore_comment_tokens
+          --require-test browser_visual.BrowserVisual.test_lang_inherits_and_matches_ranges_without_crossing_singletons
 
       - name: Run native CSS pixel and hit regressions
         run: >

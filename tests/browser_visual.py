@@ -431,6 +431,34 @@ section p:nth-child(1 of p.pick){background:#227755}</style>'''
         image = self.render(page)
         self.assertEqual([image.rgb(25, y) for y in (8, 24)], [0x225577, 0x227755])
 
+    def test_lang_inherits_and_matches_ranges_without_crossing_singletons(self):
+        image = self.render(r'''<!doctype html><html lang="fr-Latn-CA"><style>
+body{margin:0}div{height:16px;background:#333}
+#inherit:lang(fr-CA){background:#225577}
+#empty:lang(""){background:#336688}
+#empty:lang("*"){background:red}
+#range:lang(de, \*-ca){background:#227755}
+#range:lang(de, 0, fr){background:red}
+#stop:lang(fr-CA){background:red}
+#stop:lang(fr-x){background:#775599}
+#alias:lang(iw){background:#aa5511}
+#legacy:lang("*-gb"){background:#884499}
+#legacy:lang(oed){background:red}
+#extlang:lang("zh-hak"){background:#337755}
+#broken:lang(fr){background:red}
+@supports selector(div:lang("fr-CA", en)){#query{background:#3467aa}}
+@supports selector(div:lang(fr,)){#query{background:red}}
+#grandfathered:lang(jbo){background:#286644}
+#grandfathered:lang(art){background:red}
+</style><div id="inherit"></div><section lang=""><div id="empty"></div></section>
+<div id="range" lang="FR-Latn-C&#65;"></div><div id="stop" lang="fr-x-CA"></div>
+<div id="alias" lang="he"></div><section lang="en-GB-oed"><div id="legacy"></div></section>
+<div id="extlang" lang="hak-CN"></div><div id="broken" lang="fr-ninechars"></div><div id="query"></div>
+<div id="grandfathered" lang="art-lojban"></div>''')
+        self.assertEqual([image.rgb(25, y) for y in range(8, 160, 16)],
+                         [0x225577, 0x336688, 0x227755, 0x775599, 0xAA5511,
+                          0x884499, 0x337755, 0x333333, 0x3467AA, 0x286644])
+
     def test_structural_selectors_index_large_sibling_groups(self):
         page = '''<style>body{margin:0}article{height:16px;background:#952244}
 section article:nth-child(9002):nth-of-type(9001):nth-last-of-type(2) {background:#227755}

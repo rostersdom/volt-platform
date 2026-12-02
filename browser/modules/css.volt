@@ -1,6 +1,7 @@
 use html
 use utf8
 use buffer
+use css_language
 
 # Bounded CSS rule parser and simple selector matcher for the staged VOLT browser engine.
 const CSS_FRAGMENT_LIMIT: i64 = 262144
@@ -769,6 +770,97 @@ unsafe fn css_nth_filtered(p: ptr<char>, start: i64, filter: i64, end: i64, node
         neighbor = next
     return css_nth_matches(p, start, filter, ordinal)
 
+unsafe fn css_lang_read_range(p: ptr<char>, start: i64, end: i64, out: ptr<char>) -> i64:
+    let at: i64 = css_trivia(p, start, end)
+    if at < 0 or at == end: return -1
+    let quote: char = p[at]
+    let quoted: bool = quote == '\'' or quote == '"'
+    if quoted: at += 1
+    elif not css_ident_start(p, at, end) and p[at] != '\\' and not (p[at] == '-' and at + 1 < end and p[at + 1] == '\\'): return -1
+    let used: i64 = 0
+    let closed: bool = not quoted
+    while at < end:
+        let c: char = p[at]
+        if quoted and c == quote:
+            at += 1
+            closed = true
+            break
+        if c == '\\':
+            at += 1
+            if at == end: return -1
+            c = p[at]
+            if c == '\r' or c == '\n' or c == 12 as char:
+                if not quoted: return -1
+                at += 1
+                if c == '\r' and at < end and p[at] == '\n': at += 1
+                continue
+            let digit: i64 = css_hex_digit(c)
+            if digit >= 0:
+                let value: i64 = 0
+                for i in 0..6:
+                    value = value * 16 + digit
+                    at += 1
+                    if at == end: break
+                    digit = css_hex_digit(p[at])
+                    if digit < 0: break
+                if at < end and (css_space(p[at]) or p[at] == 12 as char):
+                    if p[at] == '\r' and at + 1 < end and p[at + 1] == '\n': at += 1
+                    at += 1
+                c = '?'
+                if value > 0 and value < 128: c = value as char
+            else: at += 1
+        else:
+            if quoted:
+                if c == '\r' or c == '\n' or c == 12 as char: return -1
+            elif not css_ident_byte(c): break
+            at += 1
+        if used < CSS_LANG_LIMIT: out[used] = c
+        used += 1
+    if not closed or css_trivia(p, at, end) != end: return -1
+    return used
+
+unsafe fn css_lang_element(node: ptr<HtmlNode>, context: ptr<CssMatchContext>, out: ptr<char>, work: ptr<i64>) -> i64:
+    let current: ptr<HtmlNode> = node
+    let index: i64 = ((node as i64) - (context.nodes as i64)) / sizeof(HtmlNode)
+    if index < 1 or index >= context.node_count: return -1
+    while index > 0:
+        if work[0] <= 0:
+            work[0] = -1
+            return -1
+        work[0] -= 1
+        let attr: i64 = css_find_html_attribute(context.html_source, current, context.attributes, "lang")
+        if attr >= 0:
+            let language: ptr<HtmlAttribute> = &context.attributes[attr]
+            if not language.has_value or language.value_length == 0: return 0
+            let text: [256]char
+            let length: i64 = language.value_length
+            let source: ptr<char> = (context.html_source as ptr<char>) + language.value_start
+            let size: i64 = html_decode_range(source, length, 0, length, &text[0], 256)
+            return css_lang_normalize(&text[0], size, false, out)
+        if current.parent < 0 or current.parent >= index: return -1
+        index = current.parent
+        current = &context.nodes[index]
+    return 0
+
+unsafe fn css_lang_select(p: ptr<char>, start: i64, end: i64, node: ptr<HtmlNode>, context: ptr<CssMatchContext>, work: ptr<i64>) -> bool:
+    let tag: [255]char
+    let tag_size: i64 = -1
+    if node != (0 as ptr<HtmlNode>): tag_size = css_lang_element(node, context, &tag[0], work)
+    let matches: bool = node == (0 as ptr<HtmlNode>)
+    let text: [255]char
+    let range: [255]char
+    for arm in 0..32:
+        let stop: i64 = start
+        if css_find_delimiter(p, &stop, end, ',', ',') < 0: return false
+        let length: i64 = css_lang_read_range(p, start, stop, &text[0])
+        if length < 0: return false
+        if not matches:
+            let size: i64 = css_lang_normalize(&text[0], length, true, &range[0])
+            matches = css_lang_match(&tag[0], tag_size, &range[0], size)
+        if stop == end: return matches
+        start = stop + 1
+    return false
+
 unsafe fn css_pseudo_matches(p: ptr<char>, at: ptr<i64>, end: i64, node: ptr<HtmlNode>, context: ptr<CssMatchContext>, depth: i64, strict: bool, inside_has: bool, work: ptr<i64>) -> bool:
     let start: i64 = at[0]
     while at[0] < end and css_ident_byte(p[at[0]]): at[0] += 1
@@ -783,6 +875,7 @@ unsafe fn css_pseudo_matches(p: ptr<char>, at: ptr<i64>, end: i64, node: ptr<Htm
         if close < 0 or close == end: return false
         at[0] += 1
         if logic > 0: return css_logic_matches(source, first, close, logic, node, context, depth, strict, inside_has, work)
+        if css_range_equal(source, start, name, "lang"): return css_lang_select(p, first, close, node, context, work)
         let reverse: bool = css_range_equal(source, start, name, "nth-last-child") or css_range_equal(source, start, name, "nth-last-of-type")
         let typed: bool = css_range_equal(source, start, name, "nth-of-type") or css_range_equal(source, start, name, "nth-last-of-type")
         if not reverse and not typed and not css_range_equal(source, start, name, "nth-child"): return false

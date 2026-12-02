@@ -22,6 +22,8 @@ REFTESTS = (
     ("css-conditional/at-media-whitespace-optional-001.html", "css-conditional/reference/background-lime.html"),
     ("selectors/not-links.html", "selectors/not-links-ref.html"),
     ("selectors/is-where-pseudo-elements.html", "selectors/is-where-pseudo-elements-ref.html"),
+    *((f"selectors/selectors-4/lang-{n:03d}.html", "selectors/selectors-4/lang-000-ref.html")
+      for n in (0, 9, 15, 21, 22, 25)),
     *((f"selectors/has-style-sharing-{kind}{n:03d}.html", f"selectors/has-style-sharing-{kind}{n:03d}-ref.html")
       for kind, count in (("", 7), ("pseudo-", 8)) for n in range(1, count + 1)),
     *((f"selectors/{name}.html", f"selectors/{name}-ref.html") for name in (
