@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inventory every pinned WPT CSS test and diagnose static HTML/XHTML tests."""
+"""Inventory every pinned WPT CSS test and diagnose supported execution modes."""
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +32,11 @@ XHTML_NS = "http://www.w3.org/1999/xhtml\x1f"
 XML_START_TAG = re.compile(rb"""<(?:"[^"]*"|'[^']*'|[^"'<>])*>""")
 XML_UNSUPPORTED_ENTITY = re.compile(rb"&(?!#|amp;|lt;|gt;|quot;|apos;)")
 XML_ENCODINGS = {"utf-8", "utf-16", "utf-16be", "utf-16le", "iso-8859-1", "us-ascii"}
+DEFERRED_SCRIPT = re.compile(
+    r"\b(?:onload|onreadystatechange|onresize|onerror|onanimationstart|onanimationend|ontransitionend|"
+    r"ontoggle|requestAnimationFrame|cancelAnimationFrame|setTimeout|setInterval|requestIdleCallback|"
+    r"TestRendered|reftest-wait|test-wait)\b|\baddEventListener\s*\(\s*['\"](?!DOMContentLoaded['\"])"
+)
 TYPE_LIMITS = {
     "testharness": "native testharness/CSSOM adapter needed",
     "print-reftest": "print rendering needed",
@@ -73,16 +78,34 @@ def read_cases(path):
             for entry in entries]
 
 
-class StaticMarkup(HTMLParser):
+class MarkupInspector(HTMLParser):
     reason = ""
 
-    def __init__(self, crashtest):
+    def __init__(self, crashtest, allow_scripts=False):
         super().__init__()
         self.crashtest = crashtest
+        self.allow_scripts = allow_scripts
+        self.script = None
+        self.has_script = False
+        self.scripts = 0
+        self.script_bytes = 0
+        self.inert = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == "script" or any(name.startswith("on") for name in attrs):
+        if tag in ("template", "noscript", "svg", "math", "textarea", "title", "xmp", "noembed", "noframes", "plaintext"):
+            self.inert.append(tag)
+        if tag == "script":
+            self.has_script = True
+            mime = (attrs.get("type") or "").strip().lower()
+            if not self.allow_scripts:
+                self.reason = "requires scripting or event execution"
+            elif (self.inert or set(attrs) - {"type"} or
+                    mime not in ("", "text/javascript", "application/javascript")):
+                self.reason = "requires scripting outside the inline classic-script diagnostic"
+            else:
+                self.script = 0
+        if any(name.startswith("on") for name in attrs):
             self.reason = "requires scripting or event execution"
         classes = (attrs.get("class") or "").split()
         if "reftest-wait" in classes:
@@ -93,6 +116,29 @@ class StaticMarkup(HTMLParser):
             self.reason = "requires embedded content lifecycle"
         if tag == "meta" and (attrs.get("http-equiv") or "").lower() == "refresh":
             self.reason = "requires document refresh"
+
+    def handle_data(self, data):
+        if self.script is not None:
+            self.script += len(data.encode("utf-8"))
+            # Assigning a handler can succeed without the worker ever dispatching the event.
+            if DEFERRED_SCRIPT.search(data):
+                self.reason = "requires a deferred script lifecycle"
+
+    def handle_endtag(self, tag):
+        if self.inert and self.inert[-1] == tag:
+            self.inert.pop()
+        if tag == "script" and self.script is not None:
+            if self.script:
+                self.scripts += 1
+                self.script_bytes += self.script
+            self.script = None
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == "script":
+            self.reason = "requires complete inline script tags"
+        else:
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
 
 
 class UnsupportedXhtml(Exception):
@@ -146,31 +192,38 @@ def inspect_xhtml(path, parser):
     return "", ""
 
 
-def resource_status(root, url, *, crashtest=False):
+def inspect_resource(root, url, *, crashtest=False, allow_scripts=False):
     parts = urlsplit(url)
     if parts.scheme or parts.netloc or not parts.path.startswith("/"):
-        return "NOTRUN", "reference requires a different origin"
+        return "NOTRUN", "reference requires a different origin", 0
     path = (root / unquote(parts.path).lstrip("/")).resolve()
     if not path.is_relative_to(root) or not path.is_file():
-        return "ERROR", f"missing local resource: {parts.path}"
+        return "ERROR", f"missing local resource: {parts.path}", 0
     if parts.query or ".sub." in path.name or ".https." in path.name or path.with_name(path.name + ".headers").exists():
-        return "NOTRUN", "requires WPT server parameters, substitutions, or headers"
-    parser = StaticMarkup(crashtest)
+        return "NOTRUN", "requires WPT server parameters, substitutions, or headers", 0
+    scripted = allow_scripts and path.suffix in (".html", ".htm")
+    parser = MarkupInspector(crashtest, scripted)
     if path.suffix in XHTML_EXTENSIONS:
         status = inspect_xhtml(path, parser)
         if status[0]:
-            return status
+            return (*status, 0)
     elif path.suffix in (".html", ".htm"):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "\0" in text:
-            return "NOTRUN", "requires a non-UTF-8 HTML markup inspector"
+            return "NOTRUN", "requires a non-UTF-8 HTML markup inspector", 0
         parser.feed(text)
         parser.close()
     else:
-        return "NOTRUN", "requires a document type other than HTML or XHTML"
+        return "NOTRUN", "requires a document type other than HTML or XHTML", 0
     if parser.reason:
-        return "NOTRUN", parser.reason
-    return "", ""
+        return "NOTRUN", parser.reason, 0
+    if parser.script is not None:
+        return "NOTRUN", "requires complete inline script tags", 0
+    if parser.scripts > 16 or parser.script_bytes > 65536:
+        return "NOTRUN", "requires more inline script bytes or blocks than the worker supports", 0
+    if parser.has_script and not parser.scripts:
+        return "NOTRUN", "requires scripting mode without runnable script blocks", 0
+    return "", "", parser.scripts
 
 
 def classify(case, inspect):
@@ -192,13 +245,16 @@ def classify(case, inspect):
     return "", ""
 
 
-def render(binary, origin, directory, url):
+def render(binary, origin, directory, url, scripts=0):
     from browser_visual import Screenshot
 
     output = directory / (sha256(url.encode()).hexdigest() + ".png")
     address = origin + quote(url, safe="/%?&=:+@!$'()*,-.;_~#[]")
     try:
-        result = subprocess.run([binary, address, output], capture_output=True, text=True, timeout=15)
+        command = [binary, address, output]
+        if scripts:
+            command.append(str(scripts))
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
         if result.returncode:
             return None, None, (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
         shot = Screenshot(output)
@@ -270,21 +326,33 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
-def run_cases(root, cases, binary, jobs):
+def run_cases(root, cases, binary, jobs, allow_scripts):
     resources = {}
+    scripts = {}
 
     def inspect(url, crashtest):
         key = (url, crashtest)
         if key not in resources:
             try:
-                resources[key] = resource_status(root, url, crashtest=crashtest)
+                status, reason, count = inspect_resource(root, url, crashtest=crashtest, allow_scripts=allow_scripts)
+                resources[key] = status, reason
+                if count:
+                    scripts[url] = count
             except (OSError, ValueError) as error:
                 resources[key] = ("ERROR", str(error))
         return resources[key]
 
     initial = [classify(case, inspect) for case in cases]
-    urls = sorted({url for case, (status, _) in zip(cases, initial) if not status
-                   for url in (case.url, *(ref for ref, _ in case.references))})
+    urls = set()
+    scripted = set()
+    for case, (status, _) in zip(cases, initial):
+        if status:
+            continue
+        addresses = (case.url, *(ref for ref, _ in case.references))
+        urls.update(addresses)
+        if any(url in scripts for url in addresses):
+            scripted.add((case.kind, case.url))
+    urls = sorted(urls)
     print(f"Rendering {len(urls)} unique URLs at {VIEWPORT[0]}×{VIEWPORT[1]}", flush=True)
     with tempfile.TemporaryDirectory(prefix="volt-css-wpt-frames-") as name:
         handler = partial(QuietHandler, directory=root)
@@ -294,11 +362,13 @@ def run_cases(root, cases, binary, jobs):
             origin = f"http://127.0.0.1:{server.server_port}"
             try:
                 with ThreadPoolExecutor(max_workers=jobs) as pool:
-                    frames = dict(zip(urls, pool.map(partial(render, binary, origin, Path(name)), urls)))
+                    frames = dict(zip(urls, pool.map(partial(render, binary, origin, Path(name)), urls,
+                                                    (scripts.get(url, 0) for url in urls))))
             finally:
                 server.shutdown()
                 thread.join()
-        return [result if result[0] else compare(case, frames) for case, result in zip(cases, initial)]
+        results = [result if result[0] else compare(case, frames) for case, result in zip(cases, initial)]
+        return results, scripted
 
 
 def main():
@@ -309,17 +379,21 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inventory", action="store_true", help="list all tests without rendering")
     mode.add_argument("--quickjs-dir", type=Path, help="also diagnose synchronous CSS API testharness cases")
+    parser.add_argument("--inline-scripts", action="store_true", help="run inline classic-script reftests and crashtests (needs --quickjs-dir)")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     args = parser.parse_args()
     root = args.wpt.resolve()
     if not 1 <= args.jobs <= 32:
         parser.error("--jobs must be between 1 and 32")
+    if args.inline_scripts and not args.quickjs_dir:
+        parser.error("--inline-scripts requires --quickjs-dir")
     try:
         verify_checkout(root)
         cases = read_cases(args.manifest or root / "MANIFEST.json")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     api_results = {}
+    scripted = set()
     if args.inventory:
         results = [("NOTRUN", "inventory only")] * len(cases)
     else:
@@ -331,7 +405,7 @@ def main():
                 if args.quickjs_dir:
                     api = build_api_worker(Path(directory), args.quickjs_dir.resolve())
                     api_results = run_api_cases(tree, cases, api)
-                results = run_cases(tree, cases, binary, args.jobs)
+                results, scripted = run_cases(tree, cases, binary, args.jobs, args.inline_scripts)
         except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
             parser.error(str(error))
     modules = defaultdict(Counter)
@@ -342,10 +416,14 @@ def main():
         module = case.path.split("/", 2)[1]
         modules[module][status] += 1
         totals[status] += 1
-        tests.append({"url": case.url, "type": case.kind, "status": status, "reason": reason, **details})
-    report = {"schema": 4, "wpt_revision": REVISION, "css_manifest_sha256": CSS_MANIFEST_SHA256,
+        row = {"url": case.url, "type": case.kind, "status": status, "reason": reason, **details}
+        if (case.kind, case.url) in scripted:
+            row["executor"] = "inline-classic-script"
+        tests.append(row)
+    report = {"schema": 5, "wpt_revision": REVISION, "css_manifest_sha256": CSS_MANIFEST_SHA256,
                "viewport": VIEWPORT, "inventory_only": args.inventory, "css_supports_testharness": bool(args.quickjs_dir),
                "mediaqueries_testharness": bool(args.quickjs_dir),
+               "inline_classic_scripts": args.inline_scripts,
               "total": len(cases), "by_type": Counter(case.kind for case in cases),
               "results": totals, "modules": modules, "tests": tests}
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

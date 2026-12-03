@@ -12,6 +12,8 @@ import tempfile
 import threading
 import unittest
 
+from css_wpt_manifest import Case, run_cases
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures"
 HAVE_JS_DEPS = shutil.which("pkg-config") is not None and subprocess.run(
@@ -267,6 +269,25 @@ document.getElementById('out').textContent = 'Computed';
                                  env={"PATH": ""}, cwd=self.dir, text=True, capture_output=True, timeout=4, check=True)
             self.assertEqual(run.stderr, "")
         self.assertEqual(page.with_suffix(".png").read_bytes(), expected.with_suffix(".png").read_bytes())
+
+    def test_wpt_inline_script_runner_does_not_accept_fallback_images(self):
+        frame = self.dir / "wpt-frame"
+        subprocess.run([self.compiler, FIXTURES / "browser_css_wpt.volt", "-o", frame],
+                       cwd=ROOT, check=True, timeout=30)
+        with tempfile.TemporaryDirectory(dir=self.dir) as temp:
+            site = Path(temp)
+            (site / "edit.html").write_text('<p id="out">wrong</p><script>document.getElementById("out").textContent="right";</script>')
+            (site / "ref.html").write_text('<p>right</p>')
+            (site / "boom.html").write_text('<p>right</p><script>throw new Error("failed");</script>')
+            (site / "blocked.html").write_text('<meta http-equiv="Content-Security-Policy" content="script-src none">'
+                                               '<p>right</p><script>var runs = true;</script>')
+            cases = [Case("reftest", name + ".html", "/" + name + ".html", (("/ref.html", "=="),), {})
+                     for name in ("edit", "boom", "blocked")]
+            results, executed = run_cases(site, cases, frame, 1, True)
+        self.assertEqual([status for status, _ in results], ["MATCH", "ERROR", "ERROR"], results)
+        self.assertIn("completed 0 expected 1", results[1][1])
+        self.assertIn("completed 0 expected 1", results[2][1])
+        self.assertEqual(executed, {(case.kind, case.url) for case in cases})
 
     def test_relative_external_redirect_and_inline_scripts_share_document_order(self):
         routes = {

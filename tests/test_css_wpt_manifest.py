@@ -10,7 +10,11 @@ from unittest.mock import patch
 
 from css_wpt import pinned_tree
 from css_wpt_api import ApiUnavailable, MEDIA_HELPER, harness_scripts, parse_harness_result
-from css_wpt_manifest import Case, classify, compare, read_cases, resource_status
+from css_wpt_manifest import Case, classify, compare, inspect_resource, read_cases
+
+
+def resource_status(root, url, *, crashtest=False):
+    return inspect_resource(root, url, crashtest=crashtest)[:2]
 
 
 class CssWptManifest(unittest.TestCase):
@@ -64,6 +68,20 @@ class CssWptManifest(unittest.TestCase):
             self.assertEqual(classify(case, inspect), ("", ""))
         self.assertEqual(compare(first, frames)[0], "MATCH")
         self.assertEqual(compare(second, frames)[0], "FAIL")
+
+    def test_synchronous_inline_script_mode_keeps_lifecycle_limits(self):
+        html = self.root / "test.html"
+        html.write_text('<script>var answer = 42;</script><script type="text/javascript">answer++;</script>')
+        self.assertEqual(resource_status(self.root, "/test.html")[0], "NOTRUN")
+        self.assertEqual(inspect_resource(self.root, "/test.html", allow_scripts=True), ("", "", 2))
+        for markup in ('<script src="outer.js"></script>', '<script type="module">answer++;</script>',
+                       '<div onload="run()"></div>', '<html class="reftest-wait"><script>ready()</script>',
+                       '<script>onload = () => ready();</script>', '<script>requestAnimationFrame(ready);</script>',
+                       '<script>window.addEventListener("load", ready);</script>',
+                       '<script>unfinished', '<template><script>never()</script></template>'):
+            with self.subTest(markup=markup):
+                html.write_text(markup)
+                self.assertEqual(inspect_resource(self.root, "/test.html", allow_scripts=True)[0], "NOTRUN")
 
     def test_static_crash_diagnostic_requires_render_and_does_not_skip_lifecycle(self):
         html = self.root / "crash.html"

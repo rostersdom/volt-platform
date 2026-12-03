@@ -41,6 +41,7 @@ struct BrowserJs:
     notice: i64
     viewport_width: i64
     viewport_height: i64
+    completed_scripts: i64
     style_context: ptr<char>
     style_read: fnptr<(ptr<char>, i64, i64) -> i64>
 
@@ -271,6 +272,7 @@ unsafe fn browser_js_close(js: ptr<BrowserJs>):
     browser_js_text_free(js.text)
     js.text = 0 as ptr<CssTextOverrides>
     js.notice = 0
+    js.completed_scripts = 0
 
 unsafe fn browser_js_trusted(fd: i64, kind: i64) -> bool:
     let metadata: [32]u64
@@ -583,6 +585,7 @@ unsafe fn browser_js_add_script(scripts: ptr<BrowserJsScripts>, data: ptr<char>,
 
 # Returns 0 on success or no script, 1 on JS exception, 2 if the sandbox/limits fail.
 unsafe fn browser_js_begin(js: ptr<BrowserJs>, doc: ptr<BrowserJsDocument>, time: ptr<HttpTransfer>, scripts: ptr<BrowserJsScripts>) -> i64:
+    js.completed_scripts = 0
     if scripts.count == 0: return 0
     let snapshot: ByteBuffer
     defer bytes_free(&snapshot)
@@ -600,6 +603,7 @@ unsafe fn browser_js_begin(js: ptr<BrowserJs>, doc: ptr<BrowserJsDocument>, time
         return 2
     js.text = reply.text
     if reply.script_error: return 1
+    js.completed_scripts = scripts.count
     return 0
 
 # Nonblocking progress on the window thread, at most one outstanding click per page.
