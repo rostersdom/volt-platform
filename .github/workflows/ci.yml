@@ -172,6 +172,8 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_thick_border_leaves_no_image_in_zero_width_content_box
           --require-test browser_visual.BrowserVisual.test_physical_border_sides_control_paint_and_positioned_geometry
           --require-test browser_visual.BrowserVisual.test_border_width_style_and_color_cascade_independently
+          --require-test browser_visual.BrowserVisual.test_signed_margins_move_boxes_and_collapse_in_normal_flow
+          --require-test browser_visual.BrowserVisual.test_leading_margin_chain_keeps_positive_and_negative_extremes
 
       - name: Run native CSS pixel and hit regressions
         run: >

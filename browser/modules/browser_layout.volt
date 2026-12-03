@@ -128,6 +128,18 @@ struct WebLayout:
     positions: ptr<WebPositionLayout>
     grid_overflow: ptr<Buffer<WebGridOverflow>>
 
+struct WebMargin:
+    positive: i64
+    negative: i64
+
+fn web_margin_join(strut: WebMargin, margin: i64) -> WebMargin:
+    return WebMargin(max(strut.positive, max(0, margin)), min(strut.negative, min(0, margin)))
+
+fn web_margin_delta(prior: WebMargin, margin: i64) -> i64:
+    if prior.positive < 0: return margin
+    let joined: WebMargin = web_margin_join(prior, margin)
+    return joined.positive + joined.negative - prior.positive - prior.negative
+
 struct WebFlow:
     x: i64
     y: i64
@@ -136,7 +148,7 @@ struct WebFlow:
     first: i64
     ascent: i64
     descent: i64
-    margin: i64
+    margin: WebMargin
     align: i64
     space: bool
     height_basis: i64
@@ -151,7 +163,7 @@ struct WebBlock:
     fill: bool
     height: i64
     height_basis: i64
-    adjoining: i64  # Prior vertical margin already included in y; -1 outside ordinary block flow.
+    adjoining: WebMargin  # Already included in y; negative positive-part means no adjoining margin.
 
 struct WebRowAlignment:
     bottom: i64
@@ -235,7 +247,7 @@ unsafe fn web_flush(doc: ptr<WebLayout>, flow: ptr<WebFlow>):
                 out.boxes[run.node_index].height = run.line_height
             i += 1
         flow.y += max(1, flow.ascent + flow.descent)
-        flow.margin = 0
+        flow.margin = WebMargin(0, 0)
     flow.first = out.fragment_count
     flow.used = 0
     flow.ascent = 0
@@ -247,7 +259,7 @@ unsafe fn web_fragment(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: WebTextSty
     if out.fragment_count >= out.fragment_capacity or length > out.text_capacity - out.text_length: return -7
     if flow.collapse_top:
         flow.collapse_top = false
-        flow.margin = 0
+        flow.margin = WebMargin(0, 0)
     let i: i64 = 0
     while i < length:
         out.text_bytes[out.text_length + i] = text[i]
@@ -315,7 +327,7 @@ unsafe fn web_line_break(doc: ptr<WebLayout>, flow: ptr<WebFlow>, style: ptr<Bro
     let before: i64 = flow.y
     web_flush(doc, flow)
     if before == flow.y: flow.y += web_measure(doc.metrics, style, " " as ptr<char>, 1).height
-    flow.margin = 0
+    flow.margin = WebMargin(0, 0)
     flow.collapse_top = false
 
 unsafe fn web_attr_pixels(doc: ptr<WebLayout>, node: i64, name: string) -> i64:
@@ -375,7 +387,9 @@ unsafe fn web_image(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64, block_he
     return web_fragment(doc, flow, WebTextStyle(node, style, 0, 0), 0 as ptr<char>, 0, WebMeasure(width * PANGO_SCALE, height, height))
 
 unsafe fn web_margin(style: ptr<BrowserStyle>, side: i64, width: i64, math: ptr<WebMathView>) -> i64:
-    return max(0, web_pixels(style.margin[side], width, math))
+    let value: i64 = web_inset_pixels(style.margin[side], max(0, width), math)
+    if value == WEB_MARGIN_AUTO: return 0
+    return value
 
 unsafe fn web_definite_length(value: i64, basis: i64, math: ptr<WebMathView>) -> i64:
     if basis < 0 and web_has_percentage(value): return WEB_AUTO
@@ -407,8 +421,8 @@ unsafe fn web_align_row(doc: ptr<WebLayout>, first: i64, after: i64, row: WebRow
                 column += 1
             let free: i64 = max(0, row.bottom - box.y - box.height - web_margin(style, 2, width, doc.math))
             let replaced: bool = web_replaced_item(out, node)
-            let auto_top: bool = style.margin[0] == WEB_AUTO and doc.styles[parent].display == WEB_FLEX
-            let auto_bottom: bool = style.margin[2] == WEB_AUTO and doc.styles[parent].display == WEB_FLEX
+            let auto_top: bool = style.margin[0] == WEB_MARGIN_AUTO and doc.styles[parent].display == WEB_FLEX
+            let auto_bottom: bool = style.margin[2] == WEB_MARGIN_AUTO and doc.styles[parent].display == WEB_FLEX
             if auto_top or auto_bottom:
                 if auto_top:
                     if auto_bottom: shift += free / 2
@@ -471,18 +485,18 @@ unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: Web
     if maximum >= 0: width = min(maximum, width)
     width = max(horizontal, max(minimum, width))
     let x: i64 = flow.x + left
-    if style.margin[3] == WEB_AUTO:
+    if style.margin[3] == WEB_MARGIN_AUTO:
         let extra: i64 = max(0, available - width)
-        if style.margin[1] == WEB_AUTO: x += extra / 2
+        if style.margin[1] == WEB_MARGIN_AUTO: x += extra / 2
         else: x += extra
-    let y: i64 = flow.y + top - min(top, flow.margin)
+    let y: i64 = flow.y + web_margin_delta(flow.margin, top)
     if flow.collapse_top:
         flow.leading = y - flow.y
         flow.collapse_top = false
     let marker: i64 = out.fragment_count
     let byte_start: i64 = out.text_length
     out.fragment_count += 1
-    let inside: WebFlow = WebFlow(x + pad_left, y + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, 0, style.align, false, WEB_AUTO, false, 0)
+    let inside: WebFlow = WebFlow(x + pad_left, y + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, WebMargin(0, 0), style.align, false, WEB_AUTO, false, 0)
     let status: i64 = web_text(doc, &inside, item, text, length)
     if status < 0: return status
     web_flush(doc, &inside)
@@ -498,7 +512,7 @@ unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: Web
     height = max(vertical, max(minimum, height))
     out.fragments[marker] = CssFlowFragment(item.node, byte_start, 0, x, y, 0, x, y, width, height, width, height, 0, item.pseudo, item.paint_after)
     flow.y = y + height + bottom
-    flow.margin = bottom
+    flow.margin = web_margin_join(WebMargin(0, 0), bottom)
     flow.first = out.fragment_count
     return 0
 
@@ -625,7 +639,7 @@ unsafe fn web_replaced_item(out: ptr<CssLayoutContext>, child: i64) -> bool:
 
 unsafe fn web_flex_stretch_width(doc: ptr<WebLayout>, child: i64, parent: ptr<BrowserStyle>) -> bool:
     let style: ptr<BrowserStyle> = &doc.styles[child]
-    return web_item_align(doc, child, parent) == WEB_ALIGN_STRETCH and style.width == WEB_AUTO and style.margin[1] != WEB_AUTO and style.margin[3] != WEB_AUTO and not web_replaced_item(doc.output, child)
+    return web_item_align(doc, child, parent) == WEB_ALIGN_STRETCH and style.width == WEB_AUTO and style.margin[1] != WEB_MARGIN_AUTO and style.margin[3] != WEB_MARGIN_AUTO and not web_replaced_item(doc.output, child)
 
 unsafe fn web_flex_measure(doc: ptr<WebLayout>, child: i64, area: WebBlock, depth: i64, unclamped: bool) -> i64:
     let out: ptr<CssLayoutContext> = doc.output
@@ -669,7 +683,7 @@ unsafe fn web_flex_height(doc: ptr<WebLayout>, child: i64, width: i64, basis: i6
     if size < 0: size = web_definite_length(style.height, height, doc.math)
     if size >= 0: size += extra
     else:
-        size = web_flex_measure(doc, child, WebBlock(0, 0, width, basis, true, WEB_AUTO, height, WEB_AUTO), depth, true)
+        size = web_flex_measure(doc, child, WebBlock(0, 0, width, basis, true, WEB_AUTO, height, WebMargin(-1, 0)), depth, true)
         if size < 0: return size
     item[0] = WebFlexItem(size + margin, max(0, size - edge), low + margin, high + margin, max(low, min(high, size)) + margin, -1, 0, 0, 0, 0, false)
     return 0
@@ -746,8 +760,8 @@ unsafe fn web_flex_distribute(doc: ptr<WebLayout>, items: ptr<WebFlexItem>, firs
 
 unsafe fn web_flex_place(doc: ptr<WebLayout>, child: i64, area: WebBlock, depth: i64) -> i64:
     let out: ptr<CssLayoutContext> = doc.output
-    if out.nodes[child].kind == HTML_ELEMENT: return web_block(doc, child, area, depth + 1)
-    let flow: WebFlow = WebFlow(area.x, area.y, max(1, area.width), 0, out.fragment_count, 0, 0, 0, doc.styles[child].align, false, area.height, false, 0)
+    if out.nodes[child].kind == HTML_ELEMENT: return web_block(doc, child, area, depth + 1, 0 as ptr<i64>)
+    let flow: WebFlow = WebFlow(area.x, area.y, max(1, area.width), 0, out.fragment_count, 0, 0, WebMargin(0, 0), doc.styles[child].align, false, area.height, false, 0)
     let status: i64 = web_text_node(doc, &flow, child)
     if status < 0: return status
     web_flush(doc, &flow)
@@ -770,8 +784,8 @@ unsafe fn web_flex_main(doc: ptr<WebLayout>, items: ptr<WebFlexItem>, first: i64
     let child: i64 = first
     while child != line.after:
         let style: ptr<BrowserStyle> = &doc.styles[child]
-        if style.margin[leading] == WEB_AUTO: auto_margins += 1
-        if style.margin[trailing] == WEB_AUTO: auto_margins += 1
+        if style.margin[leading] == WEB_MARGIN_AUTO: auto_margins += 1
+        if style.margin[trailing] == WEB_MARGIN_AUTO: auto_margins += 1
         child = items[child].next
     let used: i64 = 0
     child = first
@@ -783,11 +797,11 @@ unsafe fn web_flex_main(doc: ptr<WebLayout>, items: ptr<WebFlexItem>, first: i64
             if remaining < 0: return remaining
         let item: ptr<WebFlexItem> = &items[child]
         let style: ptr<BrowserStyle> = &doc.styles[child]
-        if style.margin[leading] == WEB_AUTO: auto_index += 1
+        if style.margin[leading] == WEB_MARGIN_AUTO: auto_index += 1
         let offset: i64 = used
         if auto_margins > 0: offset += free * auto_index / auto_margins
         else: offset += web_justify(parent.justify, free, line.count, index)
-        if style.margin[trailing] == WEB_AUTO: auto_index += 1
+        if style.margin[trailing] == WEB_MARGIN_AUTO: auto_index += 1
         if axis.reverse: offset = main - offset - item.size
         let target: WebBlock = area
         if axis.column:
@@ -796,8 +810,8 @@ unsafe fn web_flex_main(doc: ptr<WebLayout>, items: ptr<WebFlexItem>, first: i64
             target.width = item.width
             if stretch: target.width = max(item.min_width, min(item.max_width, area.width))
             let room: i64 = max(0, area.width - target.width)
-            let auto_left: bool = style.margin[3] == WEB_AUTO
-            let auto_right: bool = style.margin[1] == WEB_AUTO
+            let auto_left: bool = style.margin[3] == WEB_MARGIN_AUTO
+            let auto_right: bool = style.margin[1] == WEB_MARGIN_AUTO
             if auto_left or auto_right:
                 if auto_left:
                     if auto_right: target.x += room / 2
@@ -813,7 +827,7 @@ unsafe fn web_flex_main(doc: ptr<WebLayout>, items: ptr<WebFlexItem>, first: i64
             target.x += offset
             target.width = item.size
             target.height = WEB_AUTO
-            if style.height == WEB_AUTO and web_item_align(doc, child, parent) == WEB_ALIGN_STRETCH and style.margin[0] != WEB_AUTO and style.margin[2] != WEB_AUTO and not web_replaced_item(out, child):
+            if style.height == WEB_AUTO and web_item_align(doc, child, parent) == WEB_ALIGN_STRETCH and style.margin[0] != WEB_MARGIN_AUTO and style.margin[2] != WEB_MARGIN_AUTO and not web_replaced_item(out, child):
                 target.height = max(0, area.height - web_margin(style, 0, area.basis, doc.math) - web_margin(style, 2, area.basis, doc.math))
         let status: i64 = web_flex_place(doc, child, target, depth)
         if status < 0: return status
@@ -897,7 +911,7 @@ unsafe fn web_flex_layout(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, de
         if not column and (axis.wrap != 0 or height < 0):
             let item: i64 = start
             while item != line.after:
-                let box_height: i64 = web_flex_measure(doc, item, WebBlock(0, 0, items[item].size, flow.width, true, WEB_AUTO, height, WEB_AUTO), depth, false)
+                let box_height: i64 = web_flex_measure(doc, item, WebBlock(0, 0, items[item].size, flow.width, true, WEB_AUTO, height, WebMargin(-1, 0)), depth, false)
                 if box_height < 0: return box_height
                 let child_style: ptr<BrowserStyle> = &doc.styles[item]
                 line.cross = max(line.cross, box_height + web_margin(child_style, 0, flow.width, doc.math) + web_margin(child_style, 2, flow.width, doc.math))
@@ -933,8 +947,8 @@ unsafe fn web_flex_layout(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, de
         let offset: i64 = line.top + shift
         if axis.wrap == 2: offset = reverse_edge - offset - cross_size
         let fragments: i64 = out.fragment_count
-        let area: WebBlock = WebBlock(flow.x, origin + offset, flow.width, flow.width, true, cross_size, height, WEB_AUTO)
-        if column: area = WebBlock(flow.x + offset, origin, cross_size, flow.width, true, WEB_AUTO, height, WEB_AUTO)
+        let area: WebBlock = WebBlock(flow.x, origin + offset, flow.width, flow.width, true, cross_size, height, WebMargin(-1, 0))
+        if column: area = WebBlock(flow.x + offset, origin, cross_size, flow.width, true, WEB_AUTO, height, WebMargin(-1, 0))
         let status: i64 = web_flex_main(doc, items, start, line, &axis, area, depth)
         if status < 0: return status
         if not column:
@@ -1043,8 +1057,9 @@ unsafe fn web_columns(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth:
             let stretch: i64 = WEB_AUTO
             if row_height >= 0 and child_style.height == WEB_AUTO and web_item_align(doc, child, style) == WEB_ALIGN_STRETCH and not web_replaced_item(out, child):
                 stretch = max(0, row_height - web_margin(child_style, 0, width, doc.math) - web_margin(child_style, 2, width, doc.math))
-            let extent: i64 = web_block(doc, child, WebBlock(x, y, width, width, false, stretch, row_height, WEB_AUTO), depth + 1)
-            if extent < 0: return extent
+            let extent: i64
+            let status: i64 = web_block(doc, child, WebBlock(x, y, width, width, false, stretch, row_height, WebMargin(-1, 0)), depth + 1, &extent)
+            if status < 0: return status
             if row_height >= 0: bottom = y + row_height
             else: bottom = max(bottom, y + extent)
             x += width + gap
@@ -1130,8 +1145,8 @@ unsafe fn web_overflow_boundary(doc: ptr<WebLayout>, node: i64) -> bool:
     # The first eligible body's overflow is used by the viewport, not the body box.
     return false
 
-# Return an extent relative to area.y; reordered boxes can start above y=0.
-unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) -> i64:
+# Report the signed extent separately from layout errors.
+unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, extent: ptr<i64>) -> i64:
     if depth > 128: return -22
     let style: ptr<BrowserStyle> = &doc.styles[node]
     let out: ptr<CssLayoutContext> = doc.output
@@ -1193,17 +1208,17 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
     width = max(horizontal, max(min_width, width))
     let x: i64 = area.x + left
     let extra: i64 = max(0, available - width)
-    if not out_of_flow and style.margin[3] == WEB_AUTO:
-        if style.margin[1] == WEB_AUTO: x += extra / 2
+    if not out_of_flow and style.margin[3] == WEB_MARGIN_AUTO:
+        if style.margin[1] == WEB_MARGIN_AUTO: x += extra / 2
         else: x += extra
-    let y: i64 = area.y + max(0, top - max(0, area.adjoining))
+    let y: i64 = area.y + web_margin_delta(area.adjoining, top)
     out.boxes[node] = CssLayoutBox(x, y, width, 0, false)
-    let inside: WebFlow = WebFlow(x + border_left + pad_left, y + border_top + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, 0, style.align, false, WEB_AUTO, false, 0)
-    # shortcut: collapse nonnegative leading margins in ordinary block flow; empty and trailing chains need a strut model.
+    let inside: WebFlow = WebFlow(x + border_left + pad_left, y + border_top + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, WebMargin(0, 0), style.align, false, WEB_AUTO, false, 0)
+    # shortcut: empty boxes and trailing parent/child margins still need collapse across their shared edge.
     let independent: bool = (style.containment & (WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)) != 0 or style.float_side != 0 or web_overflow_boundary(doc, node)
-    if area.adjoining >= 0 and style.display == WEB_BLOCK and pad_top == 0 and border_top == 0 and not independent and not image_tag and not video_tag and out.nodes[node].parent > 0 and not html_name_equal(out.html_source, &out.nodes[node], "caption"):
+    if area.adjoining.positive >= 0 and style.display == WEB_BLOCK and pad_top == 0 and border_top == 0 and not independent and not image_tag and not video_tag and out.nodes[node].parent > 0 and not html_name_equal(out.html_source, &out.nodes[node], "caption"):
         inside.collapse_top = true
-        inside.margin = max(top, area.adjoining)
+        inside.margin = web_margin_join(area.adjoining, top)
     let height: i64 = web_definite_length(style.height, area.height_basis, doc.math)
     let minimum: i64 = max(0, web_definite_length(style.min_height, area.height_basis, doc.math))
     let maximum: i64 = web_definite_length(style.max_height, area.height_basis, doc.math)
@@ -1222,7 +1237,8 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
         inside.height_basis = height - vertical
         if doc.measuring and not inside.collapse_top:
             out.boxes[node].height = height
-            return y - area.y + height + bottom
+            if extent != (0 as ptr<i64>): extent[0] = y - area.y + height + bottom
+            return 0
     if not doc.measuring and doc.positions != (0 as ptr<WebPositionLayout>):
         let position: ptr<WebPositionLayout> = &doc.positions[node]
         position.block = true
@@ -1288,7 +1304,8 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64) 
         let h: i64 = height - vertical
         out.fragments[out.fragment_count] = CssFlowFragment(node, out.text_length, 0, inside.x, inside.y, 0, inside.x, inside.y, w, h, w, h, h, 0, 0)
         out.fragment_count += 1
-    return y - area.y + height + bottom
+    if extent != (0 as ptr<i64>): extent[0] = y - area.y + height + bottom
+    return 0
 
 unsafe fn web_text_node(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64) -> i64:
     let out: ptr<CssLayoutContext> = doc.output
@@ -1339,18 +1356,19 @@ unsafe fn web_contents(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth
             web_line_break(doc, flow, style)
         elif style.display != WEB_INLINE or html_name_equal(out.html_source, token, "video"):
             web_flush(doc, flow)
-            let adjoining: i64 = flow.margin
+            let adjoining: WebMargin = flow.margin
             if style.float_side != 0:
-                adjoining = WEB_AUTO
+                adjoining = WebMargin(-1, 0)
                 flow.collapse_top = false
-            let extent: i64 = web_block(doc, child, WebBlock(flow.x, flow.y, flow.width, flow.width, false, WEB_AUTO, flow.height_basis, adjoining), depth + 1)
-            if extent < 0: return extent
+            let extent: i64
+            let status: i64 = web_block(doc, child, WebBlock(flow.x, flow.y, flow.width, flow.width, false, WEB_AUTO, flow.height_basis, adjoining), depth + 1, &extent)
+            if status < 0: return status
             if flow.collapse_top:
                 flow.leading = out.boxes[child].y - flow.y
                 flow.collapse_top = false
             flow.y += extent
-            flow.margin = web_margin(style, 2, flow.width, doc.math)
-            if style.float_side != 0: flow.margin = 0
+            flow.margin = WebMargin(0, 0)
+            if style.float_side == 0: flow.margin = web_margin_join(flow.margin, web_margin(style, 2, flow.width, doc.math))
             flow.first = out.fragment_count
         elif html_name_equal(out.html_source, token, "img"):
             let status: i64 = web_image(doc, flow, child, -2)
@@ -1456,7 +1474,7 @@ unsafe fn web_absolute(doc: ptr<WebLayout>, node: i64, offset: ptr<WebOffset>) -
     let right: i64 = web_inset_pixels(style.inset[1], containing.width, doc.math)
     let bottom: i64 = web_inset_pixels(style.inset[2], containing.height, doc.math)
     let left: i64 = web_inset_pixels(style.inset[3], containing.width, doc.math)
-    let area: WebBlock = WebBlock(containing.x, containing.y, containing.width, containing.width, false, WEB_AUTO, containing.height, WEB_AUTO)
+    let area: WebBlock = WebBlock(containing.x, containing.y, containing.width, containing.width, false, WEB_AUTO, containing.height, WebMargin(-1, 0))
     if left != WEB_INSET_AUTO:
         area.x += left
         area.width -= left
@@ -1470,21 +1488,21 @@ unsafe fn web_absolute(doc: ptr<WebLayout>, node: i64, offset: ptr<WebOffset>) -
     if top != WEB_INSET_AUTO and bottom != WEB_INSET_AUTO:
         room_y = containing.height - top - bottom - web_margin(style, 0, area.basis, doc.math) - web_margin(style, 2, area.basis, doc.math)
         if style.height == WEB_AUTO and not web_replaced_item(out, node): area.height = max(0, room_y)
-    let status: i64 = web_block(doc, node, area, 1)
+    let status: i64 = web_block(doc, node, area, 1, 0 as ptr<i64>)
     if status < 0: return status
     let box: ptr<CssLayoutBox> = &out.boxes[node]
     offset[0] = WebOffset(0, 0)
     if left == WEB_INSET_AUTO and right != WEB_INSET_AUTO:
         offset.x = containing.x + containing.width - right - web_margin(style, 1, area.basis, doc.math) - box.width - box.x
-    elif left != WEB_INSET_AUTO and right != WEB_INSET_AUTO and style.margin[3] == WEB_AUTO:
+    elif left != WEB_INSET_AUTO and right != WEB_INSET_AUTO and style.margin[3] == WEB_MARGIN_AUTO:
         let free: i64 = area.width - box.width - web_margin(style, 1, area.basis, doc.math)
         offset.x = free
-        if style.margin[1] == WEB_AUTO: offset.x = max(0, free) / 2
+        if style.margin[1] == WEB_MARGIN_AUTO: offset.x = max(0, free) / 2
     if top == WEB_INSET_AUTO and bottom != WEB_INSET_AUTO:
         offset.y = containing.y + containing.height - bottom - web_margin(style, 2, area.basis, doc.math) - box.height - box.y
-    elif top != WEB_INSET_AUTO and bottom != WEB_INSET_AUTO and style.margin[0] == WEB_AUTO:
+    elif top != WEB_INSET_AUTO and bottom != WEB_INSET_AUTO and style.margin[0] == WEB_MARGIN_AUTO:
         offset.y = room_y - box.height
-        if style.margin[2] == WEB_AUTO: offset.y /= 2
+        if style.margin[2] == WEB_MARGIN_AUTO: offset.y /= 2
     return 0
 
 unsafe fn web_position_fragments(doc: ptr<WebLayout>) -> i64:
@@ -1676,7 +1694,7 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
     let doc: WebLayout = WebLayout(out, ctx.styles, ctx.generated, &ctx.visual.images, ctx.attrs, &metrics, scratch.data as ptr<char>, largest + 1, __volt_strlen(out.html_source), ctx.overrides, ctx.transfer, 1, &flex_items, &flex_lines, &flex_measures, &measure_boxes, -1, false, &ctx.math, positions, &grid_overflow)
     out.fragment_count = 0
     out.text_length = 0
-    let flow: WebFlow = WebFlow(0, 0, out.viewport_width, 0, 0, 0, 0, 0, 0, false, WEB_AUTO, false, 0)
+    let flow: WebFlow = WebFlow(0, 0, out.viewport_width, 0, 0, 0, 0, WebMargin(0, 0), 0, false, WEB_AUTO, false, 0)
     let status: i64 = web_contents(&doc, 0, &flow, 0)
     if status < 0: return status
     web_flush(&doc, &flow)
@@ -1691,7 +1709,7 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
         web_layout_scroll_positions(&doc, scrolls, flow.y)
         ctx.scroll_positions.storage.len = out.node_count * sizeof(WebScrollPosition)
     # Overflow extends the scrollable page, not the normal-flow height of its boxes.
-    let bottom: i64 = flow.y
+    let bottom: i64 = max(0, flow.y)
     ctx.stacked = false
     ctx.transformed = false
     for node in 1..out.node_count:

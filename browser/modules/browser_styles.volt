@@ -50,6 +50,7 @@ const WEB_POSITION_ABSOLUTE: i64 = 2
 const WEB_POSITION_FIXED: i64 = 3
 const WEB_POSITION_STICKY: i64 = 4
 const WEB_INSET_AUTO: i64 = -10000000
+const WEB_MARGIN_AUTO: i64 = WEB_INSET_AUTO
 const WEB_Z_AUTO: i64 = -2147483649
 
 fn web_out_of_flow(position: i64) -> bool:
@@ -397,17 +398,20 @@ unsafe fn web_pixels(length: i64, available: i64, math: ptr<WebMathView>) -> i64
     if length >= WEB_PERCENT: return min(4096, (length - WEB_PERCENT) * available / 10000)
     return length
 
+unsafe fn web_read_edge(p: ptr<char>, start: i64, end: i64, margin: bool, out: ptr<i64>, math: ptr<Buffer<WebMathNode>>) -> bool:
+    if margin: return web_read_inset(p, start, end, out, math)
+    out[0] = web_length(p, start, end, math)
+    return out[0] >= 0
+
 unsafe fn web_edges(p: ptr<char>, start: i64, end: i64, margin: bool, value: ptr<WebValue>, math: ptr<Buffer<WebMathNode>>) -> bool:
     let n: i64 = 0
     while start < end:
         if n == 4: return false
-        let stop: i64 = web_component_end(p, start, end)
-        let dim: i64 = web_length(p, start, stop, math)
-        if margin and css_range_equal(p as string, start, stop - start, "auto"): dim = WEB_AUTO
-        if dim < WEB_AUTO: return false
-        value.values[n] = dim
+        let stop: i64 = web_component_scan(p, start, end, true)
+        if not web_read_edge(p, start, stop, margin, &value.values[n], math): return false
         n += 1
-        start = css_trim_start(p, stop, end)
+        start = css_trivia(p, stop, end)
+        if start < 0: return false
     if n == 0: return false
     if n == 1: value.values[1] = value.values[0]
     if n < 3: value.values[2] = value.values[0]
@@ -416,18 +420,12 @@ unsafe fn web_edges(p: ptr<char>, start: i64, end: i64, margin: bool, value: ptr
 
 unsafe fn web_logical_pair(p: ptr<char>, start: i64, end: i64, margin: bool, value: ptr<WebValue>, math: ptr<Buffer<WebMathNode>>) -> bool:
     if start == end: return false
-    let stop: i64 = web_component_end(p, start, end)
-    let first: i64 = web_length(p, start, stop, math)
-    if margin and css_range_equal(p as string, start, stop - start, "auto"): first = WEB_AUTO
-    if first < WEB_AUTO: return false
-    let next: i64 = css_trim_start(p, stop, end)
-    let second: i64 = first
-    if next < end:
-        second = web_length(p, next, end, math)
-        if margin and css_range_equal(p as string, next, end - next, "auto"): second = WEB_AUTO
-    if second < WEB_AUTO: return false
-    value.values[0] = first
-    value.values[1] = second
+    let stop: i64 = web_component_scan(p, start, end, true)
+    if not web_read_edge(p, start, stop, margin, &value.values[0], math): return false
+    let next: i64 = css_trivia(p, stop, end)
+    if next < 0: return false
+    value.values[1] = value.values[0]
+    if next < end: return web_read_edge(p, next, end, margin, &value.values[1], math)
     return true
 
 unsafe fn web_read_inset(p: ptr<char>, start: i64, end: i64, out: ptr<i64>, math: ptr<Buffer<WebMathNode>>) -> bool:
@@ -1159,6 +1157,7 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         elif css_value_equal(source, decl, "table-cell") or css_value_equal(source, decl, "table-row-group") or css_value_equal(source, decl, "table-header-group") or css_value_equal(source, decl, "table-footer-group"): result = WEB_BLOCK
     elif field == WEB_MARGIN_ALL or field == WEB_PADDING_ALL: return web_edges(p, start, end, field == WEB_MARGIN_ALL, value, math)
     elif field >= WEB_MARGIN_INLINE and field <= WEB_PADDING_BLOCK: return web_logical_pair(p, start, end, field <= WEB_MARGIN_BLOCK, value, math)
+    elif field >= 3 and field <= 6: return web_read_inset(p, start, end, &value.values[0], math)
     elif field == WEB_BORDER_ALL or (field >= WEB_BORDER_SIDE and field < WEB_BORDER_SIDE + 4):
         return web_border(p, start, end, &value.values[0], math)
     elif field >= WEB_BORDER_WIDTHS and field <= WEB_BORDER_COLORS:
@@ -1217,9 +1216,9 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         elif css_value_equal(source, decl, "none"): result = 3
         elif css_value_equal(source, decl, "scale-down"): result = 4
     elif field == 58: result = web_aspect(p, start, end)
-    elif (field >= 3 and field <= 15) or field == 18 or field == 27 or field == 32 or field == 60:
+    elif (field >= 7 and field <= 15) or field == 18 or field == 27 or field == 32 or field == 60:
         result = web_length(p, start, end, math)
-        if (field <= 6 or field == 11 or field == 14) and css_value_equal(source, decl, "auto"): result = WEB_AUTO
+        if (field == 11 or field == 14) and css_value_equal(source, decl, "auto"): result = WEB_AUTO
         if (field == 12 or field == 60) and css_value_equal(source, decl, "none"): result = WEB_AUTO
         if field == 11 and css_value_equal(source, decl, "fit-content"): result = WEB_FIT
     if field < 0 or result == -2: return false
@@ -1741,12 +1740,12 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
                 let from: ptr<BrowserStyle> = &initial
                 if v == WEB_VALUE_INHERIT and parent != (0 as ptr<BrowserStyle>): from = parent
                 v = web_computed_field(from, field)
-            if (field >= 3 and field <= 15) or field == 18 or field == 23 or field == 27 or field == 32 or field == 38 or field == 60:
+            if (field >= 7 and field <= 15) or field == 18 or field == 23 or field == 27 or field == 32 or field == 38 or field == 60:
                 v = web_bind_length(v, math, style.font, root[0])
             if field == 0: style.color = v
             elif field == 1: style.background = v
             elif field == 2: style.display = v
-            elif field <= 6: style.margin[field - 3] = v
+            elif field <= 6: style.margin[field - 3] = web_bind_offset(v, math, style.font, root[0])
             elif field <= 10: style.padding[field - 7] = v
             elif field == 11: style.width = v
             elif field == 12: style.max_width = v

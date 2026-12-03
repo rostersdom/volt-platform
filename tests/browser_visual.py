@@ -223,6 +223,26 @@ div{width:12px;height:10px;border-top:inherit;border-left-width:thick;border-lef
         for left, right in (wide, thin):
             self.assertLess(abs((left + right) / 2 - 320), 3)
 
+    def test_signed_margins_move_boxes_and_collapse_in_normal_flow(self):
+        image = self.render('''<!doctype html><style>body{margin:0}div{width:20px}
+.a{height:30px;margin-bottom:16px;background:#225577}
+.b{height:20px;margin:-10px/**/0 -45px;background:#227755}
+.c{height:10px;margin-top:-5px;margin-inline:calc(50% - 300px) auto;background:#775599}
+.frame{position:absolute;top:100px;left:30px;width:100px;border-left:2px solid red}
+.pull{margin-left:-1px;margin-inline-start:-2%;width:10px;height:10px;background:#223344}
+</style><div class="a"></div><div class="b"></div><div class="c"></div>
+<section class="frame"><div class="pull"></div></section>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((10, 29), (10, 35), (10, 36), (10, 55), (20, 11), (20, 20), (20, 21), (30, 105))],
+                         [0x225577, 0xFFFFFF, 0x227755, 0x227755, 0x775599, 0x775599, 0xFFFFFF, 0x223344])
+
+    def test_leading_margin_chain_keeps_positive_and_negative_extremes(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+header{width:20px;height:30px;margin-bottom:20px;background:#225577}
+main{margin-top:-10px}section{margin-top:10px}div{width:20px;height:20px;margin-top:-14px;background:#227755}
+</style><header></header><main><section><div></div></section></main>''')
+        self.assertEqual([image.rgb(10, y) for y in (29, 35, 36, 55, 56)],
+                         [0x225577, 0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF])
+
     def test_generated_content_text_cascade_and_descendant_order(self):
         style = '''<style>body {margin:0; font:20px/30px monospace; color:#123456}
 main > a:link::before, .absent {content:"bad"; color:#ff0000; font-style:italic}
