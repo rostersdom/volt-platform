@@ -35,6 +35,10 @@ REFTESTS = (
     *((f"css-masking/clip/clip-negative-values-{n:03d}.html", f"css-masking/clip/reference/clip-{suffix}-ref.html")
       for n, suffix in ((1, "full"), (2, "full"), (3, "vertical-stripe"), (4, "horizontal-stripe"))),
     ("css-masking/clip/clip-no-stacking-context.html", "css-masking/clip/clip-no-stacking-context-ref.html"),
+    ("css-masking/clip/clip-rect-auto-001.html", "css-masking/clip/reference/clip-overflow-hidden-ref.html"),
+    *((f"css-overflow/clip-{n:03d}.html", f"css-overflow/clip-{n:03d}-ref.html") for n in (3, 4, 5)),
+    *((f"css-overflow/clip-{n:03d}.html", "reference/ref-filled-green-100px-square-only.html") for n in (6, 7)),
+    ("css-overflow/clip-008.html", "reference/ref-filled-green-100px-square.xht"),
     ("css-cascade/import-conditional-002.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
     ("css-cascade/import-conditional-001.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
     *((f"css-cascade/revert-layer-{n:03d}.html", "css-cascade/reference/ref-filled-green-100px-square.xht")

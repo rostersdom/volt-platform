@@ -1482,7 +1482,7 @@ unsafe fn browser_layout_visual(page: ptr<BrowserPage>, storage: ptr<BrowserPage
         layout.text_bytes = buffer_data(&storage.text)
         layout.text_capacity = total
     let math_view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), layout.viewport_width, height)
-    let context: BrowserVisualLayout = BrowserVisualLayout(layout, visual, styles, generated, page.attributes, overrides, transfer, math_view, false, &storage.visual.scroll_positions, false, false)
+    let context: BrowserVisualLayout = BrowserVisualLayout(layout, visual, styles, generated, page.attributes, overrides, transfer, math_view, false, &storage.visual.scroll_positions, &storage.visual.overflow_clips, false, false)
     let capacity: i64 = max(1024, min(CSS_FRAGMENT_LIMIT, buffer_capacity(&storage.fragments)))
     while true:
         let status: i64 = buffer_reserve(&storage.fragments, capacity)
@@ -1599,6 +1599,9 @@ unsafe fn browser_relayout_at(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, v
         let positions: Buffer<WebScrollPosition> = page.storage.visual.scroll_positions
         page.storage.visual.scroll_positions = scratch.visual.scroll_positions
         scratch.visual.scroll_positions = positions
+        let clips: Buffer<WebOverflowClip> = page.storage.visual.overflow_clips
+        page.storage.visual.overflow_clips = scratch.visual.overflow_clips
+        scratch.visual.overflow_clips = clips
     spare.boxes = buffer_data(&scratch.boxes)
     spare.fragments = buffer_data(&scratch.fragments)
     spare.flow_text = buffer_data(&scratch.text)

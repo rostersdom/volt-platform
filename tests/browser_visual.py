@@ -156,6 +156,60 @@ a{position:absolute;top:0;left:0;width:20px;height:20px;background:red;
 </style><a href="#bad"></a>''')
         self.assertEqual(image.rgb(44, 5), 0xFFFFFF)
 
+    def test_overflow_clips_to_padding_box_with_independent_axes(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{position:absolute;top:20px;width:30px;height:20px;padding:4px;border:2px solid red;overflow:clip}
+section div{position:absolute;top:-10px;left:-10px;width:70px;height:60px;background:#227755}
+.both{left:20px;transform:translateX(10px)} .x{left:130px;overflow:visible;overflow-x:clip}
+.hidden{left:230px;overflow-x:clip;overflow-y:hidden}
+</style><section class="both"><div></div></section><section class="x"><div></div></section>
+<section class="hidden"><div></div></section>''')
+        points = ((31, 30), (32, 30), (69, 30), (70, 30), (32, 21), (32, 22), (32, 50),
+                  (131, 12), (132, 12), (170, 12), (232, 12), (232, 22))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0xFF0000, 0x227755, 0x227755, 0xFF0000, 0xFF0000, 0x227755, 0xFF0000,
+                          0xFFFFFF, 0x227755, 0xFFFFFF, 0xFFFFFF, 0x227755])
+
+    def test_out_of_flow_child_is_not_clipped_by_an_ancestor_inside_its_containing_block(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+main{position:relative;overflow:hidden;width:80px;height:60px;background:#eeeeee}
+section{overflow:clip;width:40px;height:40px;background:#775599}
+div{position:absolute;left:20px;top:20px;width:80px;height:20px;background:#227755}
+aside{width:20px;height:40px;background:#225577}
+</style><main><section><div></div><aside></aside></section></main>''')
+        points = ((10, 30), (30, 30), (45, 30), (79, 30), (80, 30), (90, 30))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0x225577, 0x227755, 0x227755, 0x227755, 0xFFFFFF, 0xFFFFFF])
+
+    def test_overflow_rounds_the_padding_clip_only_when_both_axes_clip(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{position:absolute;top:10px;width:40px;height:40px;border-radius:20px;overflow:clip}
+.single{left:60px;overflow-y:visible}
+section div{width:40px;height:50px;background:#227755}
+</style><section><div></div></section><section class="single"><div></div></section>''')
+        points = ((1, 11), (20, 11), (20, 51), (61, 11), (80, 51))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0xFFFFFF, 0x227755, 0xFFFFFF, 0x227755, 0x227755])
+
+    def test_overflow_outside_shadow_does_not_use_visible_shadow_budget(self):
+        rules = '''<!doctype html><style>body{margin:0}
+section{position:absolute;top:0;left:0;width:10px;height:10px;overflow:clip}
+i,aside{position:absolute;top:40px;left:40px;width:230px;height:230px;box-shadow:0 0 8px red}
+aside{top:140px;left:300px;box-shadow:0 0 8px blue}</style>'''
+        visible = '<aside></aside>'
+        expected = self.render(rules + visible).rgb(298, 200)
+        self.assertLess(expected, 0xFFFFFF)
+        actual = self.render(rules + '<section>' + '<i></i>' * 7 + '</section>' + visible)
+        self.assertEqual(actual.rgb(298, 200), expected)
+
+    def test_overflow_does_not_clip_table_rows_or_turn_tables_into_scrollers(self):
+        markup = '''<!doctype html><style>body{margin:0}table{width:80px}
+tr{height:20px}td{padding:0}a{position:relative;top:30px;display:block;width:40px;height:20px;background:#227755}
+</style><table style="overflow:%s"><tr style="overflow:%s"><td><a href="#cell"></a></td></tr></table>'''
+        for table, row in (('visible', 'hidden'), ('visible', 'clip'), ('auto', 'visible'), ('scroll', 'visible')):
+            with self.subTest(table=table, row=row):
+                self.assertEqual(self.render(markup % (table, row)).rgb(10, 35), 0x227755)
+
     def test_clip_rect_applies_to_propagated_canvas_background(self):
         image = self.render('''<!doctype html><style>
 html{position:absolute;top:0;left:0;width:100px;height:100px;

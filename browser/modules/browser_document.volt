@@ -430,19 +430,52 @@ unsafe fn browser_transform_clip(transform: ptr<WebTransform>, view: BrowserRect
     let bottom: i64 = ceil(clamp(max(max(a.y, b.y), max(c.y, d.y)), 0.0 - limit, limit))
     return BrowserRect(x, y, right - x, bottom - y)
 
-unsafe fn browser_draw_clips(cr: ptr<char>, page: ptr<BrowserPage>, styles: ptr<BrowserStyle>, owner: i64, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>, scroll_y: i64, math: ptr<WebMathView>) -> bool:
+unsafe fn browser_draw_clip(cr: ptr<char>, box: BrowserRect, axes: i64, radius: i64, transform: ptr<WebTransform>) -> bool:
+    if ((axes & 1) != 0 and box.w == 0) or ((axes & 2) != 0 and box.h == 0): return false
+    if transform != (0 as ptr<WebTransform>):
+        if transform.owner < 0: return false
+        if transform.owner > 0: cairo_transform(cr, &transform.matrix)
+    let left: f64 = box.x as f64
+    let top: f64 = box.y as f64
+    let right: f64 = (box.x + box.w) as f64
+    let bottom: f64 = (box.y + box.h) as f64
+    if axes != 3:
+        # Bound the unclipped axis by the existing clip in this owner's coordinate space.
+        cairo_clip_extents(cr, &left, &top, &right, &bottom)
+        if (axes & 1) != 0:
+            left = box.x as f64
+            right = (box.x + box.w) as f64
+        else:
+            top = box.y as f64
+            bottom = (box.y + box.h) as f64
+    if left >= right or top >= bottom: return false
+    if axes == 3 and radius > 0: browser_box_path(cr, box, radius)
+    else: cairo_rectangle(cr, left, top, right - left, bottom - top)
+    cairo_clip(cr)
+    return true
+
+unsafe fn browser_draw_clips(cr: ptr<char>, page: ptr<BrowserPage>, styles: ptr<BrowserStyle>, owner: i64, clips: ptr<WebOverflowClip>, overflow: i64, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>, scroll_y: i64, math: ptr<WebMathView>) -> bool:
     let base: WebMatrix
     if transforms != (0 as ptr<WebTransform>): cairo_get_matrix(cr, &base)
     while owner > 0:
         let clip: BrowserRect = web_clip_rect(&styles[owner], browser_project_box(page, owner, positions, scroll_y), math)
-        if transforms != (0 as ptr<WebTransform>):
-            if transforms[owner].owner < 0: return false
-            if transforms[owner].owner > 0: cairo_transform(cr, &transforms[owner].matrix)
-        cairo_rectangle(cr, clip.x as f64, clip.y as f64, clip.w as f64, clip.h as f64)
-        cairo_clip(cr)
+        let transform: ptr<WebTransform> = 0 as ptr<WebTransform>
+        if transforms != (0 as ptr<WebTransform>): transform = &transforms[owner]
+        if not browser_draw_clip(cr, clip, 3, 0, transform): return false
         if transforms != (0 as ptr<WebTransform>): cairo_set_matrix(cr, &base)
-        if clip.w == 0 or clip.h == 0: return false
         owner = styles[page.nodes[owner].parent].clip_owner
+    while overflow > 0:
+        let box: BrowserRect = browser_project_box(page, overflow, positions, scroll_y)
+        let style: ptr<BrowserStyle> = &styles[overflow]
+        let clip: BrowserRect = web_overflow_rect(style, box)
+        let axes: i64 = clips[overflow].axes
+        let radius: i64 = 0
+        if axes == 3: radius = web_overflow_radius(style, box, clip, math)
+        let transform: ptr<WebTransform> = 0 as ptr<WebTransform>
+        if transforms != (0 as ptr<WebTransform>): transform = &transforms[overflow]
+        if not browser_draw_clip(cr, clip, axes, radius, transform): return false
+        if transforms != (0 as ptr<WebTransform>): cairo_set_matrix(cr, &base)
+        overflow = clips[overflow].parent
     let left: f64
     let top: f64
     let right: f64
@@ -455,6 +488,7 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
     let generated: ptr<WebGenerated> = &page.storage.visual.generated
     let math: ptr<Buffer<WebMathNode>> = &page.storage.visual.math
     let math_view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), page.layout_width, page.layout_height)
+    let overflow_clips: ptr<WebOverflowClip> = browser_overflow_clips(page)
     let canvas_node: i64 = browser_canvas_background(page, styles, paint)
     if canvas_node > 0:
         let rect: BrowserRect = browser_project_box(page, canvas_node, positions, view.y)
@@ -463,7 +497,7 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
         let style: BrowserStyle = styles[canvas_node]
         if paint != (0 as ptr<WebAnimationPaint>): style.background = paint[canvas_node].background
         cairo_save(cr)
-        if style.clip_owner == 0 or browser_draw_clips(cr, page, styles, style.clip_owner, positions, transforms, view.y, &math_view):
+        if style.clip_owner == 0 or browser_draw_clips(cr, page, styles, style.clip_owner, overflow_clips, 0, positions, transforms, view.y, &math_view):
             browser_background(cr, &style, rect)
         cairo_restore(cr)
     let shadow_budget: i64 = 524288
@@ -472,6 +506,7 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
     let clip: BrowserRect = viewport
     let clip_owner: i64 = 0
     let active_clip: i64 = 0
+    let active_overflow: i64 = 0
     let clip_nonempty: bool = true
     let default_offset: i64 = 0 - view.y
     while true:
@@ -492,13 +527,15 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
             clip = viewport
             if owner > 0: clip = browser_transform_clip(&transforms[owner], viewport)
         let clipping: i64 = styles[origin].clip_owner
-        if clipping != active_clip:
-            if active_clip > 0: cairo_restore(cr)
+        let overflow: i64 = web_overflow_owner(overflow_clips, origin, entry < 0)
+        if clipping != active_clip or overflow != active_overflow:
+            if active_clip > 0 or active_overflow > 0: cairo_restore(cr)
             active_clip = clipping
+            active_overflow = overflow
             clip_nonempty = true
-            if active_clip > 0:
+            if active_clip > 0 or active_overflow > 0:
                 cairo_save(cr)
-                clip_nonempty = browser_draw_clips(cr, page, styles, clipping, positions, transforms, view.y, &math_view)
+                clip_nonempty = browser_draw_clips(cr, page, styles, clipping, overflow_clips, overflow, positions, transforms, view.y, &math_view)
         if not clip_nonempty: continue
         if entry > 0:
             let rect: BrowserRect = browser_project_box(page, origin, positions, view.y)
@@ -549,4 +586,4 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
         if owner > 0:
             cairo_restore(cr)
             if visible: pango_cairo_update_layout(cr, metrics.layout)
-    if active_clip > 0: cairo_restore(cr)
+    if active_clip > 0 or active_overflow > 0: cairo_restore(cr)

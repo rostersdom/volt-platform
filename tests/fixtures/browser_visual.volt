@@ -172,6 +172,22 @@ unsafe fn visual_check(path: string) -> i64:
     if http_append_text(&data, equal_edges) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
     if browser_prepare_document(&data, "equal-edges.html", &page, 640) != 0: panic("equal clip edges layout failed")
     if browser_hit_test(&page, 0, 44, 5, &target[0]) > 0: panic("an empty clip rectangle was clickable")
+    let cropped: string = "<style>body{margin:0}div{width:30px;height:20px;overflow:hidden;transform:translateX(10px);padding:2px;border:2px solid red}a{display:block;width:80px;height:900px}@media(max-width:480px){div{overflow:visible}}</style><div><a href='#cropped'></a></div>"
+    data.len = 0
+    if http_append_text(&data, cropped) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "overflow-cropped.html", &page, 640) != 0: panic("overflow clip layout failed")
+    if browser_hit_test(&page, 0, 45, 25, &target[0]) <= 0 or (&target[0]) as string != "#cropped": panic("visible overflow child was not clickable")
+    if browser_hit_test(&page, 0, 46, 25, &target[0]) > 0: panic("clipped overflow child was still clickable")
+    if page.document_height != 28: panic("clipped overflow extended page height")
+    if browser_reflow_page(&page, &spare, BrowserViewport(440, 480)) != 0: panic("overflow clip recascade failed")
+    if browser_hit_test(&page, 0, 46, 25, &target[0]) <= 0 or (&target[0]) as string != "#cropped": panic("hit used an obsolete overflow clip")
+    if page.document_height != 904: panic("visible overflow did not extend page height")
+    let rounded: string = "<style>body{margin:0}div{width:40px;height:40px;overflow:clip;border-radius:20px;transform:translateX(10px)}a{display:block;width:40px;height:60px}</style><div><a href='#curve'></a></div>"
+    data.len = 0
+    if http_append_text(&data, rounded) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "rounded-overflow.html", &page, 640) != 0: panic("rounded overflow layout failed")
+    if browser_hit_test(&page, 0, 11, 1, &target[0]) > 0: panic("rounded clip leaked a corner hit")
+    if browser_hit_test(&page, 0, 30, 1, &target[0]) <= 0 or (&target[0]) as string != "#curve": panic("rounded clip lost its center hit")
     return 0
 
 fn main() -> i64:

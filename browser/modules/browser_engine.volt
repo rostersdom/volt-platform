@@ -290,11 +290,31 @@ unsafe fn browser_style_hidden(page: ptr<BrowserPage>, node: i64, kind: i64) -> 
         return pseudo == (0 as ptr<WebPseudo>) or pseudo.style.invisible
     return buffer_data(&page.storage.visual.styles)[node].invisible
 
-unsafe fn browser_clip_hit(page: ptr<BrowserPage>, styles: ptr<BrowserStyle>, owner: i64, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>, scroll_y: i64, x: i64, y: i64, math: ptr<WebMathView>) -> bool:
+unsafe fn browser_overflow_clips(page: ptr<BrowserPage>) -> ptr<WebOverflowClip>:
+    let clips: ptr<Buffer<WebOverflowClip>> = &page.storage.visual.overflow_clips
+    if buffer_len(clips) != page.node_count: return 0 as ptr<WebOverflowClip>
+    return buffer_data(clips)
+
+unsafe fn browser_clip_hit(page: ptr<BrowserPage>, styles: ptr<BrowserStyle>, owner: i64, clips: ptr<WebOverflowClip>, overflow: i64, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>, scroll_y: i64, x: i64, y: i64, math: ptr<WebMathView>) -> bool:
     while owner > 0:
         let clip: BrowserRect = web_clip_rect(&styles[owner], browser_project_box(page, owner, positions, scroll_y), math)
         if not browser_visual_box_hit(clip, transforms, owner, x, y): return false
         owner = styles[page.nodes[owner].parent].clip_owner
+    while overflow > 0:
+        let box: BrowserRect = browser_project_box(page, overflow, positions, scroll_y)
+        let style: ptr<BrowserStyle> = &styles[overflow]
+        let clip: BrowserRect = web_overflow_rect(style, box)
+        let point: WebPoint
+        if not browser_transform_hit(transforms, overflow, x, y, &point): return false
+        let axes: i64 = clips[overflow].axes
+        if (axes & 1) != 0 and not browser_visual_axis(point.x, clip.x, clip.w): return false
+        if (axes & 2) != 0 and not browser_visual_axis(point.y, clip.y, clip.h): return false
+        if axes == 3 and style.radius != 0:
+            let radius: f64 = web_overflow_radius(style, box, clip, math) as f64
+            let dx: f64 = point.x - clamp(point.x, (clip.x as f64) + radius, ((clip.x + clip.w) as f64) - radius)
+            let dy: f64 = point.y - clamp(point.y, (clip.y as f64) + radius, ((clip.y + clip.h) as f64) - radius)
+            if dx * dx + dy * dy > radius * radius: return false
+        overflow = clips[overflow].parent
     return true
 
 unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i64, y: i64, height: i64, url_out: ptr<char>, run_out: ptr<i64>) -> i64:
@@ -312,6 +332,7 @@ unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i6
     let transforms: ptr<WebTransform> = 0 as ptr<WebTransform>
     let positions: ptr<WebScrollPosition>
     let styles: ptr<BrowserStyle>
+    let clips: ptr<WebOverflowClip>
     let math: WebMathView
     if page.visual:
         if page.nodes == (0 as ptr<HtmlNode>) or page.storage == (0 as ptr<BrowserPageStorage>): return -22
@@ -320,6 +341,7 @@ unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i6
         if status < 0: return status
         let visual: ptr<BrowserVisual> = &page.storage.visual
         styles = buffer_data(&visual.styles)
+        clips = browser_overflow_clips(page)
         math = WebMathView(buffer_data(&visual.math), buffer_len(&visual.math), page.layout_width, page.layout_height)
     let cursor: WebPaintCursor = browser_page_paint_cursor(page, true)
     while true:
@@ -347,7 +369,9 @@ unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i6
                 if not browser_hit_axis(x, fragment.clip_x, fragment.clip_width) or not browser_hit_axis(document_y, fragment.clip_y, fragment.clip_height) or not browser_hit_axis(document_y, fragment.y, line): continue
                 if fragment.line_height == 0: advance = utf8_count(page.flow_text + fragment.byte_start, fragment.byte_length) * 6
                 if not browser_hit_axis(x, fragment.x, advance): continue
-        if page.visual and styles[node].clip_owner > 0 and not browser_clip_hit(page, styles, styles[node].clip_owner, positions, transforms, scroll_y, x, y, &math): continue
+        if page.visual:
+            let overflow: i64 = web_overflow_owner(clips, node, entry < 0)
+            if (overflow > 0 or styles[node].clip_owner > 0) and not browser_clip_hit(page, styles, styles[node].clip_owner, clips, overflow, positions, transforms, scroll_y, x, y, &math): continue
         if url_out == (0 as ptr<char>):
             if run_out != (0 as ptr<i64>) and entry < 0: run_out[0] = -1 - entry
             return node

@@ -87,6 +87,14 @@ unsafe fn browser_shadow(cr: ptr<char>, style: ptr<BrowserStyle>, rect: BrowserR
     let blur: i64 = style.shadow[3]
     let extent: i64 = blur * 3 / 2 + 12
     if base.w <= 0 or base.h <= 0 or base.y - extent >= clip.y + clip.h or base.y + base.h + extent <= clip.y or base.x - extent >= clip.x + clip.w or base.x + base.w + extent <= clip.x: return
+    if blur > 0:
+        # Cairo returns the effective clip in the shadow's transformed coordinate space.
+        let left: f64
+        let top: f64
+        let right: f64
+        let bottom: f64
+        cairo_clip_extents(cr, &left, &top, &right, &bottom)
+        if left >= right or top >= bottom or (base.x - extent) as f64 >= right or (base.x + base.w + extent) as f64 <= left or (base.y - extent) as f64 >= bottom or (base.y + base.h + extent) as f64 <= top: return
     cairo_save(cr)
     defer cairo_restore(cr)
     # Outer shadows never show through the element itself.
