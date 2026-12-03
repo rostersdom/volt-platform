@@ -248,14 +248,16 @@ document.getElementById('out').textContent = 'Matched';
 @layer high{#probe{border-right-width:revert-layer;color:unset}}
 @media (min-width:640px){#probe{width:calc(5em + 4px);height:10px;padding:calc(5% + 2px)}}
 </style><section style="width:200px"><div id="probe"></div></section><p id="out">Fallback</p>
-<p id="hidden" style="display:none;width:25.5%"></p><script>
+<p id="hidden" style="display:none;width:25.5%"></p><span id="boxless" style="display:contents;width:31px"></span><script>
 var element = document.getElementById('probe');
 var style = getComputedStyle(element);
 if (style.color !== 'rgb(34, 68, 102)' || style.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
     style.width !== '104px' || style.height !== '10px' || style.display !== 'block' ||
     style.getPropertyValue('BORDER-RIGHT-WIDTH') !== '3px' || style.borderTopWidth !== '0px' ||
     style.visibility !== 'visible' || style.fontSize !== '20px' || style.getPropertyValue('not-a-property') !== '' ||
-    getComputedStyle(document.getElementById('hidden')).width !== '25.5%') {
+    getComputedStyle(document.getElementById('hidden')).width !== '25.5%' ||
+    getComputedStyle(document.getElementById('boxless')).display !== 'contents' ||
+    getComputedStyle(document.getElementById('boxless')).width !== '31px') {
     throw new Error('computed values');
 }
 var invalid = false;

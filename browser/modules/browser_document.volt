@@ -197,7 +197,7 @@ unsafe fn browser_canvas_background(page: ptr<BrowserPage>, styles: ptr<BrowserS
         if html or html_name_equal(page.source, &page.nodes[node], "body"):
             let background: i64 = styles[node].background
             if paint != (0 as ptr<WebAnimationPaint>): background = paint[node].background
-            if not page.boxes[node].hidden and (background >= 0 or styles[node].gradient[0] != 0): return node
+            if not page.boxes[node].hidden and styles[node].display != WEB_BOXLESS and (background >= 0 or styles[node].gradient[0] != 0): return node
             if html:
                 node = page.nodes[node].first_child
                 continue
@@ -516,7 +516,7 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
             fragment = &page.fragments[-1 - entry]
             origin = fragment.node_index
         if page.boxes[origin].hidden: continue
-        if entry > 0 and page.nodes[origin].kind != HTML_ELEMENT: continue
+        if entry > 0 and (page.nodes[origin].kind != HTML_ELEMENT or styles[origin].display == WEB_BOXLESS): continue
         let owner: i64 = 0
         if transforms != (0 as ptr<WebTransform>): owner = transforms[origin].owner
         if owner < 0: continue

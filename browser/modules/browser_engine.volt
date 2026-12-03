@@ -349,6 +349,7 @@ unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i6
         let node: i64 = entry
         if entry > 0:
             if page.boxes[node].hidden or page.nodes[node].kind != HTML_ELEMENT or browser_style_hidden(page, node, 0): continue
+            if page.visual and styles[node].display == WEB_BOXLESS: continue
             if not browser_visual_box_hit(browser_project_box(page, node, positions, scroll_y), transforms, node, x, y): continue
         else:
             let fragment: ptr<CssFlowFragment> = &page.fragments[-1 - entry]

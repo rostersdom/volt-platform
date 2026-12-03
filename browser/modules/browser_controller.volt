@@ -1727,13 +1727,14 @@ unsafe fn browser_js_clear_style_context(js: ptr<BrowserJs>):
 unsafe fn browser_js_read_style(context: ptr<char>, node: i64, key: i64) -> i64:
     let page: ptr<BrowserPage> = context as ptr<BrowserPage>
     if node < 1 or node >= page.node_count: return -22
-    let style: ptr<BrowserStyle> = &buffer_data(&page.storage.visual.styles)[node]
+    let styles: ptr<BrowserStyle> = buffer_data(&page.storage.visual.styles)
+    let style: ptr<BrowserStyle> = &styles[node]
     if key == 0: return style.color + 1
     if key == 1: return style.background + 1
     if key == 2:
         if style.display == WEB_INLINE:
-            let parent: i64 = page.nodes[node].parent
-            let outer: i64 = buffer_data(&page.storage.visual.styles)[parent].display
+            let parent: i64 = web_box_parent(page.nodes, styles, node)
+            let outer: i64 = styles[parent].display
             if web_out_of_flow(style.position) or style.float_side != 0 or outer == WEB_FLEX or outer == WEB_GRID: return WEB_BLOCK
         return style.display
     if key == 3: return style.invisible as i64

@@ -216,6 +216,33 @@ div{position:absolute;inset:-50px;background:#227755}
 </style><main><section><div></div></section></main>''')
         self.assertEqual([image.rgb(x, 15) for x in (29, 30, 73, 74)],
                          [0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF])
+    def test_display_contents_skips_the_box_but_keeps_selectors_inheritance_and_pseudos(self):
+        image = self.render('''<!doctype html><style>body{margin:0} main{width:90px;height:40px;background:#eeeeee}
+section{display:contents;color:#227755;position:relative;left:100px;contain:paint;overflow:clip;border:20px solid red}
+section::before{content:'';display:block;width:20px;height:10px;background:green}
+section > div{height:20px;border-left:30px solid currentColor}
+</style><main><section><div></div></section></main>''')
+        self.assertEqual([image.rgb(x, y) for x, y in ((10, 5), (10, 15), (30, 15), (100, 15))],
+                         [0x008000, 0x227755, 0xEEEEEE, 0xFFFFFF])
+
+    def test_display_contents_promotes_children_to_flex_and_grid_items(self):
+        base = '''<!doctype html><style>body{margin:0}main{width:100px;height:20px;gap:10px;grid-template-columns:30px 30px}
+section{display:contents;margin-left:100px;transform:translateX(100px)}
+div{width:30px;height:20px;background:#227755}.second{background:#225577}
+</style>'''
+        for display in ('flex', 'grid'):
+            with self.subTest(display=display):
+                image = self.render(base + f'<main style="display:{display}"><section></section><section><section><div></div></section></section>'
+                                    '<section></section><div class="second"></div></main>')
+                self.assertEqual([image.rgb(x, 10) for x in (5, 35, 45, 75, 105)],
+                                 [0x227755, 0xFFFFFF, 0x225577, 0xFFFFFF, 0xFFFFFF])
+
+    def test_display_contents_blockifies_the_root_and_hides_replaced_elements(self):
+        (self.site / "ink.png").write_bytes(square_png())
+        image = self.render('''<!doctype html><style>html{display:contents;background:#eeeeee}
+body{margin:0} img{display:contents;width:20px;height:20px}div{width:20px;height:20px;background:#227755}
+</style><img src="ink.png" alt="not rendered"><div></div>''')
+        self.assertEqual([image.rgb(x, 5) for x in (5, 21)], [0x227755, 0xEEEEEE])
 
     def test_containment_establishes_positioning_and_paint_boundaries(self):
         image = self.render('''<!doctype html><style>body{margin:0}

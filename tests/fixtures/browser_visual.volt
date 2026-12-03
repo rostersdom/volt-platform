@@ -209,6 +209,12 @@ unsafe fn visual_check(path: string) -> i64:
     if page.document_height != 1070: panic("paint containment did not bound scroll extent")
     if browser_hit_test(&page, 500, 55, 33, &target[0]) <= 0 or (&target[0]) as string != "#contained": panic("contained fixed link did not scroll with its box")
     if browser_hit_test(&page, 500, 55, 50, &target[0]) > 0: panic("contained fixed link leaked a hit")
+    let contents: string = "<style>body{margin:0}main{position:relative;margin-left:40px;width:80px;height:80px}a{display:contents;position:absolute;left:250px;transform:translateX(120px);contain:paint;clip:rect(0,0,0,0)}span{position:absolute;top:10px;left:10px;width:30px;height:20px}</style><main><a href='#boxless'><span></span></a></main>"
+    data.len = 0
+    if http_append_text(&data, contents) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "boxless-link.html", &page, 640) != 0: panic("boxless link layout failed")
+    if browser_hit_test(&page, 0, 55, 15, &target[0]) <= 0 or (&target[0]) as string != "#boxless": panic("boxless ancestor lost its link target")
+    if browser_hit_test(&page, 0, 85, 15, &target[0]) > 0 or page.document_height != 80: panic("boxless link created extra hit or scroll geometry")
     return 0
 
 fn main() -> i64:

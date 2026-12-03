@@ -188,6 +188,9 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_table_row_group_display_values_do_not_create_containment_clips
           --require-test browser_visual.BrowserVisual.test_overflow_clip_margin_uses_the_selected_box_and_signed_offset
           --require-test browser_visual.BrowserVisual.test_overflow_clip_margin_resolves_padding_in_its_containing_block
+          --require-test browser_visual.BrowserVisual.test_display_contents_skips_the_box_but_keeps_selectors_inheritance_and_pseudos
+          --require-test browser_visual.BrowserVisual.test_display_contents_promotes_children_to_flex_and_grid_items
+          --require-test browser_visual.BrowserVisual.test_display_contents_blockifies_the_root_and_hides_replaced_elements
 
       - name: Run native CSS pixel and hit regressions
         run: >

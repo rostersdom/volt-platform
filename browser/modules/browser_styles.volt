@@ -20,6 +20,7 @@ const WEB_FLOW_ROOT: i64 = 7
 const WEB_TABLE_ROW_GROUP: i64 = 8
 const WEB_TABLE_HEADER_GROUP: i64 = 9
 const WEB_TABLE_FOOTER_GROUP: i64 = 10
+const WEB_BOXLESS: i64 = 11
 const WEB_OVERFLOW_HIDDEN: i64 = 2
 const WEB_CONTAIN_SIZE: i64 = 1
 const WEB_CONTAIN_LAYOUT: i64 = 2
@@ -1210,6 +1211,7 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         elif css_value_equal(source, decl, "inline") or css_value_equal(source, decl, "inline-block"): result = WEB_INLINE
         elif css_value_equal(source, decl, "block") or css_value_equal(source, decl, "list-item"): result = WEB_BLOCK
         elif css_value_equal(source, decl, "flow-root"): result = WEB_FLOW_ROOT
+        elif css_value_equal(source, decl, "contents"): result = WEB_BOXLESS
         elif css_value_equal(source, decl, "flex"): result = WEB_FLEX
         elif css_value_equal(source, decl, "grid"): result = WEB_GRID
         elif css_value_equal(source, decl, "table"): result = WEB_TABLE
@@ -1915,7 +1917,7 @@ unsafe fn web_index_siblings(layout: ptr<CssLayoutContext>, order: ptr<CssSiblin
 
 unsafe fn web_finish_generated(state: ptr<WebDeclarations>, input: ptr<WebContentValue>, content: ptr<CssDeclaration>, style: ptr<BrowserStyle>, generated: ptr<WebGenerated>, attrs: ptr<HtmlAttribute>, html_size: i64, slot: i64) -> i64:
     # Keep the existing block fallback for generated table groups until table fixup is implemented.
-    if style.display != WEB_INLINE and style.display != WEB_BLOCK and style.display != WEB_FLOW_ROOT and not web_table_group(style.display): return 0
+    if style.display != WEB_INLINE and style.display != WEB_BLOCK and style.display != WEB_FLOW_ROOT and style.display != WEB_BOXLESS and not web_table_group(style.display): return 0
     let entries: i64 = buffer_len(&generated.entries)
     if entries >= WEB_GENERATED_BOX_LIMIT: return 0
     let raw: ptr<char> = input.source as ptr<char>
@@ -2158,11 +2160,15 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
             web_apply_transform(&style, parent, &winners[WEB_WIN_TRANSFORM], root)
             web_apply_animation(&style, parent, &winners[WEB_WIN_ANIMATION], &winners[0])
             web_apply_transition(&style, parent, &winners[WEB_WIN_TRANSITION])
+            if style.display == WEB_BOXLESS:
+                if layout.nodes[i].parent == 0: style.display = WEB_BLOCK
+                elif layout.nodes[i].foreign or html_node_name_in(layout.html_source, &layout.nodes[i], "br wbr meter progress canvas embed object audio iframe img video frame frameset input textarea select svg math"):
+                    style.display = 0
             if html_name_equal(layout.html_source, &layout.nodes[i], "script") or html_name_equal(layout.html_source, &layout.nodes[i], "style") or html_name_equal(layout.html_source, &layout.nodes[i], "template"):
                 style.display = 0
-            if style.display != 0 and style.clipped and web_out_of_flow(style.position): style.clip_owner = i
+            if style.display != 0 and style.display != WEB_BOXLESS and style.clipped and web_out_of_flow(style.position): style.clip_owner = i
             # Generated flex, grid and table items need their own item algorithms.
-            if count > 0 and buffer_len(&generated.entries) < WEB_GENERATED_BOX_LIMIT and (style.display == WEB_INLINE or style.display == WEB_BLOCK or style.display == WEB_FLOW_ROOT) and web_generated_origin(layout.html_source, &layout.nodes[i]):
+            if count > 0 and buffer_len(&generated.entries) < WEB_GENERATED_BOX_LIMIT and (style.display == WEB_INLINE or style.display == WEB_BLOCK or style.display == WEB_FLOW_ROOT or style.display == WEB_BOXLESS) and web_generated_origin(layout.html_source, &layout.nodes[i]):
                 let generated_status: i64 = web_cascade_generated(sheet, &handled, &hit[0], count, parsed, &style, generated, attributes, html_size, height, &root)
                 if generated_status < 0: return generated_status
         styles[i] = style

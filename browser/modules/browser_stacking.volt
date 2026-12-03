@@ -2,17 +2,23 @@ use browser_styles
 
 unsafe fn web_transform_affects_box(style: ptr<BrowserStyle>, box: ptr<CssLayoutBox>) -> bool:
     # Ordinary non-replaced inlines don't generate transformable boxes.
-    return style.transform.list != 0 and not box.hidden and (style.display != WEB_INLINE or web_out_of_flow(style.position) or box.width > 0 or box.height > 0)
+    return style.display != WEB_BOXLESS and style.transform.list != 0 and not box.hidden and (style.display != WEB_INLINE or web_out_of_flow(style.position) or box.width > 0 or box.height > 0)
+
+unsafe fn web_box_parent(nodes: ptr<HtmlNode>, styles: ptr<BrowserStyle>, node: i64) -> i64:
+    let parent: i64 = nodes[node].parent
+    while parent > 0 and styles[parent].display == WEB_BOXLESS: parent = nodes[parent].parent
+    return parent
 
 unsafe fn web_containment_applies(out: ptr<CssLayoutContext>, styles: ptr<BrowserStyle>, node: i64, flags: i64) -> bool:
     let style: ptr<BrowserStyle> = &styles[node]
-    if (style.containment & flags) == 0 or style.display == 0 or style.display == WEB_TABLE_ROW or web_table_group(style.display) or out.nodes[node].kind != HTML_ELEMENT: return false
-    let parent: i64 = out.nodes[node].parent
+    if (style.containment & flags) == 0 or style.display == 0 or style.display == WEB_BOXLESS or style.display == WEB_TABLE_ROW or web_table_group(style.display) or out.nodes[node].kind != HTML_ELEMENT: return false
+    let parent: i64 = web_box_parent(out.nodes, styles, node)
     let outer: i64 = styles[parent].display
     return style.display != WEB_INLINE or web_out_of_flow(style.position) or outer == WEB_FLEX or outer == WEB_GRID
 
 unsafe fn web_starts_context(out: ptr<CssLayoutContext>, styles: ptr<BrowserStyle>, node: i64) -> bool:
     let style: ptr<BrowserStyle> = &styles[node]
+    if style.display == WEB_BOXLESS: return false
     return style.position == WEB_POSITION_FIXED or style.position == WEB_POSITION_STICKY or (style.position != WEB_POSITION_STATIC and style.z_index != WEB_Z_AUTO) or web_transform_affects_box(style, &out.boxes[node]) or web_containment_applies(out, styles, node, WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)
 
 # Positive entries are box nodes; negative entries are one-based run indices.
@@ -162,6 +168,7 @@ unsafe fn web_build_paint_order(out: ptr<CssLayoutContext>, styles: ptr<BrowserS
             scope[node].above = above
             if out.boxes[node].hidden or out.nodes[node].kind != HTML_ELEMENT: continue
             let style: ptr<BrowserStyle> = &styles[node]
+            if style.display == WEB_BOXLESS: continue
             let explicit: bool = web_starts_context(out, styles, node)
             if node == root or explicit:
                 scope[node].owner = node

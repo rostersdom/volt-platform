@@ -451,14 +451,14 @@ unsafe fn web_defer_positioned(doc: ptr<WebLayout>, node: i64, x: i64, y: i64):
 
 unsafe fn web_align_row(doc: ptr<WebLayout>, first: i64, after: i64, row: WebRowAlignment):
     let out: ptr<CssLayoutContext> = doc.output
-    let parent: i64 = out.nodes[first].parent
+    let parent: i64 = web_box_parent(out.nodes, doc.styles, first)
     let node: i64 = first
     let at: i64 = row.fragment
     let column: i64 = 0
     while node >= 0 and node != after:
         let box: ptr<CssLayoutBox> = &out.boxes[node]
         let style: ptr<BrowserStyle> = &doc.styles[node]
-        let next: i64 = out.nodes[node].next_sibling
+        let next: i64 = web_box_next(doc, parent, node)
         let end: i64 = web_subtree_end(out, node)
         let shift: i64 = 0
         if not box.hidden and not web_out_of_flow(style.position) and (out.nodes[node].kind == HTML_ELEMENT or box.height > 0):
@@ -503,6 +503,25 @@ unsafe fn web_subtree_end(out: ptr<CssLayoutContext>, index: i64) -> i64:
         if out.nodes[node].next_sibling >= 0: return out.nodes[node].next_sibling
         node = out.nodes[node].parent
     return out.node_count
+
+unsafe fn web_box_sibling(nodes: ptr<HtmlNode>, parent: i64, node: i64) -> i64:
+    while node > parent:
+        if nodes[node].next_sibling >= 0: return nodes[node].next_sibling
+        node = nodes[node].parent
+    return -1
+
+unsafe fn web_box_child(doc: ptr<WebLayout>, parent: i64, node: i64) -> i64:
+    let nodes: ptr<HtmlNode> = doc.output.nodes
+    while node >= 0:
+        if doc.styles[node].display != WEB_BOXLESS: return node
+        if nodes[node].first_child >= 0:
+            node = nodes[node].first_child
+            continue
+        node = web_box_sibling(nodes, parent, node)
+    return -1
+
+unsafe fn web_box_next(doc: ptr<WebLayout>, parent: i64, node: i64) -> i64:
+    return web_box_child(doc, parent, web_box_sibling(doc.output.nodes, parent, node))
 
 unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: WebTextStyle, text: ptr<char>, length: i64) -> i64:
     web_flush(doc, flow)
@@ -576,7 +595,7 @@ unsafe fn web_generated_flow(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64,
     let item: WebTextStyle = WebTextStyle(node, &pseudo.style, kind, after)
     let text: ptr<char> = doc.generated.text.data as ptr<char>
     if pseudo.length > 0: text = text + pseudo.start
-    if pseudo.style.display != WEB_INLINE: return web_generated_block(doc, flow, item, text, pseudo.length)
+    if pseudo.style.display != WEB_INLINE and pseudo.style.display != WEB_BOXLESS: return web_generated_block(doc, flow, item, text, pseudo.length)
     return web_text(doc, flow, item, text, pseudo.length)
 
 unsafe fn web_intrinsic_text(doc: ptr<WebLayout>, node: i64, limit: i64) -> i64:
@@ -592,7 +611,7 @@ unsafe fn web_intrinsic_text(doc: ptr<WebLayout>, node: i64, limit: i64) -> i64:
         let length: i64 = html_decode_text_range(out.html_source as ptr<char>, doc.source_length, token, 0, doc.scratch, doc.scratch_capacity)
         if length > 0: width = web_measure(doc.metrics, style, doc.scratch, length).width
     else:
-        let child: i64 = out.nodes[node].first_child
+        let child: i64 = web_box_child(doc, node, out.nodes[node].first_child)
         while child >= 0:
             let item: ptr<HtmlNode> = &out.nodes[child]
             if doc.styles[child].display != 0 and not web_out_of_flow(doc.styles[child].position):
@@ -600,7 +619,7 @@ unsafe fn web_intrinsic_text(doc: ptr<WebLayout>, node: i64, limit: i64) -> i64:
                 if item.kind != HTML_TEXT_NODE or item.text_length > 4096: return limit
                 let length: i64 = html_decode_text_range(out.html_source as ptr<char>, doc.source_length, item, 0, doc.scratch, doc.scratch_capacity)
                 if length > 0: width += web_measure(doc.metrics, &doc.styles[child], doc.scratch, length).width
-            child = item.next_sibling
+            child = web_box_next(doc, node, child)
     let block_width: i64 = 0
     for kind in WEB_BEFORE..WEB_AFTER + 1:
         let pseudo: ptr<WebPseudo> = web_pseudo_at(doc.generated, node, kind)
@@ -609,7 +628,7 @@ unsafe fn web_intrinsic_text(doc: ptr<WebLayout>, node: i64, limit: i64) -> i64:
         if pseudo.length > 0:
             let text: ptr<char> = (doc.generated.text.data as ptr<char>) + pseudo.start
             generated = web_measure(doc.metrics, &pseudo.style, text, pseudo.length).width
-        if pseudo.style.display != WEB_INLINE:
+        if pseudo.style.display != WEB_INLINE and pseudo.style.display != WEB_BOXLESS:
             let pixels: i64 = web_pixels(pseudo.style.width, limit, doc.math)
             if pixels >= 0: generated = pixels * PANGO_SCALE
             block_width = max(block_width, generated)
@@ -827,7 +846,7 @@ unsafe fn web_flex_place(doc: ptr<WebLayout>, child: i64, area: WebBlock, depth:
 
 unsafe fn web_flex_main(doc: ptr<WebLayout>, items: ptr<WebFlexItem>, first: i64, line: ptr<WebFlexLine>, axis: ptr<WebFlexAxis>, area: WebBlock, depth: i64) -> i64:
     let out: ptr<CssLayoutContext> = doc.output
-    let parent: ptr<BrowserStyle> = &doc.styles[out.nodes[first].parent]
+    let parent: ptr<BrowserStyle> = &doc.styles[web_box_parent(out.nodes, doc.styles, first)]
     let main: i64 = axis.main
     if main < 0: main = line.used
     let free: i64 = max(0, main - line.used)
@@ -906,7 +925,7 @@ unsafe fn web_flex_layout(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, de
         axis.cross = flow.width
         axis.gap = row_gap
         axis.line_gap = column_gap
-    let child: i64 = out.nodes[node].first_child
+    let child: i64 = web_box_child(doc, node, out.nodes[node].first_child)
     let first: i64 = -1
     let last: i64 = -1
     while child >= 0:
@@ -936,7 +955,7 @@ unsafe fn web_flex_layout(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, de
             if last >= 0: items[last].next = child
             else: first = child
             last = child
-        child = out.nodes[child].next_sibling
+        child = web_box_next(doc, node, child)
     if first < 0: return 0
     let line_count: i64 = 0
     let cross: i64 = 0
@@ -1061,12 +1080,12 @@ unsafe fn web_columns(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth:
     let gap: i64 = min(flow.width, web_pixels(style.column_gap, flow.width, doc.math))
     let row_gap: i64 = web_pixels(style.row_gap, max(0, flow.height_basis), doc.math)
     if table: row_gap = min(flow.width, row_gap)
-    let child: i64 = out.nodes[node].first_child
+    let child: i64 = web_box_child(doc, node, out.nodes[node].first_child)
     let count: i64 = 0
     if table or (grid and style.columns == -1):
         while child >= 0:
             if doc.styles[child].display != 0 and not web_out_of_flow(doc.styles[child].position) and out.nodes[child].kind == HTML_ELEMENT: count += 1
-            child = out.nodes[child].next_sibling
+            child = web_box_next(doc, node, child)
     let columns: i64 = 1
     let sizes: [8]i64
     let tracks: ptr<i64> = 0 as ptr<i64>
@@ -1091,12 +1110,13 @@ unsafe fn web_columns(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth:
     if grid: row_height = web_grid_row_height(style, row, flow.height_basis, doc.math)
     let first: i64 = -1
     let fragments: i64 = out.fragment_count
-    child = out.nodes[node].first_child
+    child = web_box_child(doc, node, out.nodes[node].first_child)
     while child >= 0:
         if child % 64 == 0:
             let remaining: i64 = web_current(doc)
             if remaining < 0: return remaining
         let item: ptr<HtmlNode> = &out.nodes[child]
+        let next: i64 = web_box_next(doc, node, child)
         let child_style: ptr<BrowserStyle> = &doc.styles[child]
         if child_style.display == 0:
             let hidden: i64 = web_hide_item(out, child, depth)
@@ -1120,7 +1140,7 @@ unsafe fn web_columns(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth:
             x += width + gap
             column += 1
             if grid and column == columns:
-                web_align_row(doc, first, item.next_sibling, WebRowAlignment(bottom, fragments, 0, row_height, false, tracks))
+                web_align_row(doc, first, next, WebRowAlignment(bottom, fragments, 0, row_height, false, tracks))
                 first = -1
                 y = bottom + row_gap
                 x = flow.x
@@ -1149,7 +1169,7 @@ unsafe fn web_columns(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth:
             y = bottom + row_gap
             x = flow.x
             column = 0
-        child = item.next_sibling
+        child = next
     if first > 0:
         web_align_row(doc, first, -1, WebRowAlignment(bottom, fragments, 0, row_height, false, tracks))
         row += 1
@@ -1163,7 +1183,7 @@ unsafe fn web_columns(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth:
 
 unsafe fn web_table_tracks(doc: ptr<WebLayout>, table: i64) -> i64:
     let out: ptr<CssLayoutContext> = doc.output
-    let row: i64 = out.nodes[table].first_child
+    let row: i64 = web_box_child(doc, table, out.nodes[table].first_child)
     let group: i64 = -1
     let widest: i64 = 1
     while row >= 0:
@@ -1171,18 +1191,22 @@ unsafe fn web_table_tracks(doc: ptr<WebLayout>, table: i64) -> i64:
         if doc.styles[row].display != 0 and not web_out_of_flow(doc.styles[row].position) and item.kind == HTML_ELEMENT:
             if doc.styles[row].display == WEB_TABLE_ROW:
                 let cells: i64 = 0
-                let cell: i64 = item.first_child
+                let cell: i64 = web_box_child(doc, row, item.first_child)
                 while cell >= 0 and cells < 128:
                     if out.nodes[cell].kind == HTML_ELEMENT and doc.styles[cell].display != 0 and not web_out_of_flow(doc.styles[cell].position): cells += 1
-                    cell = out.nodes[cell].next_sibling
+                    cell = web_box_next(doc, row, cell)
                 widest = max(widest, cells)
             elif group < 0 and item.first_child >= 0 and web_table_group(doc.styles[row].display):
                 group = row
-                row = item.first_child
-                continue
-        row = item.next_sibling
+                row = web_box_child(doc, group, item.first_child)
+                if row >= 0: continue
+                row = group
+                group = -1
+        let parent: i64 = table
+        if group >= 0: parent = group
+        row = web_box_next(doc, parent, row)
         if row < 0 and group >= 0:
-            row = out.nodes[group].next_sibling
+            row = web_box_next(doc, table, group)
             group = -1
     return widest
 
@@ -1404,6 +1428,9 @@ unsafe fn web_contents(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth
             out.boxes[child].hidden = true
             let hidden: i64 = css_hide_subtree(out, child, depth + 1)
             if hidden < 0: return hidden
+        elif style.display == WEB_BOXLESS:
+            let status: i64 = web_contents(doc, child, flow, depth + 1)
+            if status < 0: return status
         elif web_out_of_flow(style.position):
             # shortcut: auto insets follow the flow cursor, not hypothetical box alignment.
             let x: i64 = web_inline_cursor(out, flow)
@@ -1526,7 +1553,7 @@ unsafe fn web_overflow_axes(doc: ptr<WebLayout>, node: i64) -> i64:
     let style: ptr<BrowserStyle> = &doc.styles[node]
     let x: i64 = style.overflow[0]
     let y: i64 = style.overflow[1]
-    if doc.output.boxes[node].hidden or doc.output.nodes[node].kind != HTML_ELEMENT: return 0
+    if doc.output.boxes[node].hidden or style.display == WEB_BOXLESS or doc.output.nodes[node].kind != HTML_ELEMENT: return 0
     if web_containment_applies(doc.output, doc.styles, node, WEB_CONTAIN_PAINT): return 3
     if x == 0 and y == 0: return 0
     if style.display == WEB_TABLE_ROW or web_table_group(style.display): return 0
@@ -1536,7 +1563,7 @@ unsafe fn web_overflow_axes(doc: ptr<WebLayout>, node: i64) -> i64:
         if y > WEB_OVERFLOW_HIDDEN: y = 0
         return (x != 0) as i64 + 2 * ((y != 0) as i64)
     if style.display == WEB_INLINE and not web_out_of_flow(style.position):
-        let parent: i64 = doc.output.nodes[node].parent
+        let parent: i64 = web_box_parent(doc.output.nodes, doc.styles, node)
         let display: i64 = doc.styles[parent].display
         if display != WEB_FLEX and display != WEB_GRID: return 0
     # If either axis is scrollable, the other axis's visible/clip becomes auto/hidden.
@@ -1551,7 +1578,7 @@ unsafe fn web_build_overflow_clips(doc: ptr<WebLayout>):
     for i in 1..out.node_count:
         let parent: i64 = out.nodes[i].parent
         # Out-of-flow boxes escape overflow between them and their containing block.
-        if web_out_of_flow(doc.styles[i].position): parent = web_position_container(doc, i, true)
+        if doc.styles[i].display != WEB_BOXLESS and web_out_of_flow(doc.styles[i].position): parent = web_position_container(doc, i, true)
         links[i].parent = web_overflow_owner(links, parent, true)
         links[i].axes = web_overflow_axes(doc, i)
         if links[i].axes > 0: web_overflow_geometry(doc, i, &links[i])
@@ -1595,7 +1622,7 @@ unsafe fn web_position_container(doc: ptr<WebLayout>, node: i64, positioned: boo
     while ancestor > 0:
         if positioned:
             let style: ptr<BrowserStyle> = &doc.styles[ancestor]
-            if not fixed and style.position != WEB_POSITION_STATIC: return ancestor
+            if style.display != WEB_BOXLESS and not fixed and style.position != WEB_POSITION_STATIC: return ancestor
             if web_transform_affects_box(style, &doc.output.boxes[ancestor]): return ancestor
             if web_containment_applies(doc.output, doc.styles, ancestor, WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT): return ancestor
         elif doc.positions[ancestor].block: return ancestor
@@ -1742,7 +1769,7 @@ unsafe fn web_position_boxes(doc: ptr<WebLayout>) -> i64:
         if entry.deferred:
             let status: i64 = web_absolute(doc, node, &offset)
             if status < 0: return status
-        elif style.position == WEB_POSITION_RELATIVE:
+        elif style.display != WEB_BOXLESS and style.position == WEB_POSITION_RELATIVE:
             let parent: i64 = web_position_container(doc, node, false)
             let width: i64 = doc.positions[parent].content_width
             if entry.block: width = entry.percentage_width
@@ -1759,7 +1786,7 @@ unsafe fn web_layout_scroll_positions(doc: ptr<WebLayout>, positions: ptr<WebScr
     for node in 1..out.node_count:
         let style: ptr<BrowserStyle> = &doc.styles[node]
         let origin_parent: i64 = out.nodes[node].parent
-        let fixed: bool = style.position == WEB_POSITION_FIXED and not out.boxes[node].hidden
+        let fixed: bool = style.display != WEB_BOXLESS and style.position == WEB_POSITION_FIXED and not out.boxes[node].hidden
         # Only ancestors of the fixed containing block can move its viewport origin.
         if fixed: origin_parent = web_position_container(doc, node, true)
         let fixed_root: i64 = positions[origin_parent].fixed_root
@@ -1838,7 +1865,7 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
     let i: i64 = 0
     while i < out.node_count:
         out.boxes[i] = CssLayoutBox(0, 0, 0, 0, false)
-        if ctx.styles[i].display != 0:
+        if ctx.styles[i].display != 0 and ctx.styles[i].display != WEB_BOXLESS:
             let position: i64 = ctx.styles[i].position
             if position != WEB_POSITION_STATIC: ctx.positioned = true
             if position == WEB_POSITION_FIXED or position == WEB_POSITION_STICKY: scroll_positioned = true
@@ -1891,7 +1918,7 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
     ctx.transformed = false
     for node in 1..out.node_count:
         let box: ptr<CssLayoutBox> = &out.boxes[node]
-        if not box.hidden:
+        if not box.hidden and ctx.styles[node].display != WEB_BOXLESS:
             if scrolls == (0 as ptr<WebScrollPosition>) or scrolls[node].fixed_root == 0:
                 bottom = max(bottom, web_clip_overflow(&doc, clips, node, BrowserRect(box.x, box.y, box.width, box.height), false))
             if out.nodes[node].kind == HTML_ELEMENT:

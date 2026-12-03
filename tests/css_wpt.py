@@ -46,6 +46,13 @@ REFTESTS = (
     ("css-contain/contain-layout-containing-block-fixed-001.html", "css-contain/contain-paint-containing-block-fixed-001-ref.html"),
     ("css-contain/contain-paint-015.html", "reference/pass_if_pass_below.html"),
     ("css-contain/contain-paint-048.html", "css-contain/reference/ref-if-there-is-no-red.xht"),
+    *((f"css-contain/contain-{name}.html", "css-contain/contain-paint-ignored-cases-no-principal-box-001-ref.html")
+      for name in ("layout-ignored-cases-no-principal-box-001", "paint-ignored-cases-no-principal-box-001")),
+    ("css-contain/contain-layout-ignored-cases-no-principal-box-003.html", "css-contain/contain-layout-ignored-cases-no-principal-box-003-ref.html"),
+    *((f"css-display/display-contents-{name}.html", "css-display/display-contents-pass-no-red-ref.html")
+      for name in ("block-001", "inline-001", "oof-001", "oof-002")),
+    *((f"css-display/display-contents-{name}.html", f"css-display/display-contents-{name}-ref.html")
+      for name in ("block-002", "sharing-001", "text-only-001", "whitespace-inside-inline")),
     *((f"CSS2/generated-content/{side}-content-display-{n:03d}.xht", "CSS2/generated-content/after-content-display-002-ref.xht")
       for side in ("before", "after") for n in (8, 9, 10)),
     *((f"css-overflow/clip-{n:03d}.html", f"css-overflow/clip-{n:03d}-ref.html") for n in (3, 4, 5)),

@@ -56,7 +56,7 @@ static const char bootstrap[] =
     " var names=create(null), lower=Function.prototype.call.bind(String.prototype.toLowerCase), round=Math.round;"
     " for(var i=0;i<kebab.length;i++)names[kebab[i]]=i;"
     " var display=['none','inline','block','flex','grid','table','table-row','flow-root',"
-    "              'table-row-group','table-header-group','table-footer-group'];"
+    "              'table-row-group','table-header-group','table-footer-group','contents'];"
     " function serialize(key,value){"
     "   if(key<2){"
     "     if(!value)return 'rgba(0, 0, 0, 0)';"
