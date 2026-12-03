@@ -191,6 +191,42 @@ section div{width:40px;height:50px;background:#227755}
         self.assertEqual([image.rgb(x, y) for x, y in points],
                          [0xFFFFFF, 0x227755, 0xFFFFFF, 0x227755, 0x227755])
 
+    def test_containment_establishes_positioning_and_paint_boundaries(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{width:30px;height:30px;margin-left:40px;contain:layout;background:#eeeeee}
+.paint{contain:paint}.absolute{position:absolute;top:10px;left:10px;width:50px;height:10px;background:#227755}
+.fixed{position:fixed;top:10px;left:10px;width:50px;height:10px;background:#225577}
+</style><section><div class="absolute"></div></section>
+<section class="paint"><div class="fixed"></div></section>''')
+        points = ((15, 15), (49, 15), (50, 15), (85, 15), (49, 45), (50, 45), (69, 45), (70, 45))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0xFFFFFF, 0xEEEEEE, 0x227755, 0x227755, 0xEEEEEE, 0x225577, 0x225577, 0xFFFFFF])
+
+    def test_layout_containment_isolates_child_z_index(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{contain:layout;width:30px;height:30px}
+section div{position:absolute;inset:0;width:30px;height:30px;background:red;z-index:20}
+aside{position:absolute;inset:0;width:30px;height:30px;background:#227755;z-index:1}
+</style><section><div></div></section><aside></aside>''')
+        self.assertEqual(image.rgb(10, 10), 0x227755)
+
+    def test_paint_containment_does_not_turn_ordinary_inlines_into_containers(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+main{position:relative;margin-left:40px;width:80px;height:40px}
+span{contain:paint}a{position:absolute;top:10px;left:10px;width:30px;height:15px;background:#227755}
+</style><main><span>Inline<a href="#link"></a></span></main>''')
+        self.assertEqual(image.rgb(70, 15), 0x227755)
+        self.assertEqual(image.rgb(80, 15), 0xFFFFFF)
+
+    def test_table_row_group_display_values_do_not_create_containment_clips(self):
+        page = '''<!doctype html><style>body{margin:0}
+main{width:80px;height:20px;display:%s;contain:paint;overflow:clip}
+div{width:30px;height:30px;background:#227755}
+</style><main><div></div></main>'''
+        for display in ('table-row-group', 'table-header-group', 'table-footer-group'):
+            with self.subTest(display=display):
+                self.assertEqual(self.render(page % display).rgb(10, 25), 0x227755)
+
     def test_overflow_outside_shadow_does_not_use_visible_shadow_budget(self):
         rules = '''<!doctype html><style>body{margin:0}
 section{position:absolute;top:0;left:0;width:10px;height:10px;overflow:clip}

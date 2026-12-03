@@ -17,6 +17,9 @@ const WEB_GRID: i64 = 4
 const WEB_TABLE: i64 = 5
 const WEB_TABLE_ROW: i64 = 6
 const WEB_FLOW_ROOT: i64 = 7
+const WEB_TABLE_ROW_GROUP: i64 = 8
+const WEB_TABLE_HEADER_GROUP: i64 = 9
+const WEB_TABLE_FOOTER_GROUP: i64 = 10
 const WEB_OVERFLOW_HIDDEN: i64 = 2
 const WEB_CONTAIN_SIZE: i64 = 1
 const WEB_CONTAIN_LAYOUT: i64 = 2
@@ -55,6 +58,9 @@ const WEB_Z_AUTO: i64 = -2147483649
 
 fn web_out_of_flow(position: i64) -> bool:
     return position == WEB_POSITION_ABSOLUTE or position == WEB_POSITION_FIXED
+
+fn web_table_group(display: i64) -> bool:
+    return display >= WEB_TABLE_ROW_GROUP and display <= WEB_TABLE_FOOTER_GROUP
 
 struct BrowserStyleSheet:
     source: ByteBuffer
@@ -1180,7 +1186,10 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         elif css_value_equal(source, decl, "grid"): result = WEB_GRID
         elif css_value_equal(source, decl, "table"): result = WEB_TABLE
         elif css_value_equal(source, decl, "table-row"): result = WEB_TABLE_ROW
-        elif css_value_equal(source, decl, "table-cell") or css_value_equal(source, decl, "table-row-group") or css_value_equal(source, decl, "table-header-group") or css_value_equal(source, decl, "table-footer-group"): result = WEB_BLOCK
+        elif css_value_equal(source, decl, "table-cell"): result = WEB_BLOCK
+        elif css_value_equal(source, decl, "table-row-group"): result = WEB_TABLE_ROW_GROUP
+        elif css_value_equal(source, decl, "table-header-group"): result = WEB_TABLE_HEADER_GROUP
+        elif css_value_equal(source, decl, "table-footer-group"): result = WEB_TABLE_FOOTER_GROUP
     elif field == WEB_MARGIN_ALL or field == WEB_PADDING_ALL: return web_edges(p, start, end, field == WEB_MARGIN_ALL, value, math)
     elif field >= WEB_MARGIN_INLINE and field <= WEB_PADDING_BLOCK: return web_logical_pair(p, start, end, field <= WEB_MARGIN_BLOCK, value, math)
     elif field >= 3 and field <= 6: return web_read_inset(p, start, end, &value.values[0], math)
@@ -1872,7 +1881,8 @@ unsafe fn web_index_siblings(layout: ptr<CssLayoutContext>, order: ptr<CssSiblin
     return 0
 
 unsafe fn web_finish_generated(state: ptr<WebDeclarations>, input: ptr<WebContentValue>, content: ptr<CssDeclaration>, style: ptr<BrowserStyle>, generated: ptr<WebGenerated>, attrs: ptr<HtmlAttribute>, html_size: i64, slot: i64) -> i64:
-    if style.display != WEB_INLINE and style.display != WEB_BLOCK and style.display != WEB_FLOW_ROOT: return 0
+    # Keep the existing block fallback for generated table groups until table fixup is implemented.
+    if style.display != WEB_INLINE and style.display != WEB_BLOCK and style.display != WEB_FLOW_ROOT and not web_table_group(style.display): return 0
     let entries: i64 = buffer_len(&generated.entries)
     if entries >= WEB_GENERATED_BOX_LIMIT: return 0
     let raw: ptr<char> = input.source as ptr<char>

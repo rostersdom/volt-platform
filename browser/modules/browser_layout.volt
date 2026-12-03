@@ -1172,7 +1172,7 @@ unsafe fn web_table_tracks(doc: ptr<WebLayout>, table: i64) -> i64:
                     if out.nodes[cell].kind == HTML_ELEMENT and doc.styles[cell].display != 0 and not web_out_of_flow(doc.styles[cell].position): cells += 1
                     cell = out.nodes[cell].next_sibling
                 widest = max(widest, cells)
-            elif group < 0 and item.first_child >= 0 and html_node_name_in(out.html_source, item, "tbody thead tfoot"):
+            elif group < 0 and item.first_child >= 0 and web_table_group(doc.styles[row].display):
                 group = row
                 row = item.first_child
                 continue
@@ -1271,7 +1271,7 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
     let inside: WebFlow = WebFlow(x + border_left + pad_left, y + border_top + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, WebMargin(0, 0), style.align, false, WEB_AUTO, false, 0, 0, 0, false, false)
     if not image_tag and not video_tag: web_set_indent(doc, &inside, style)
     # shortcut: empty boxes and trailing parent/child margins still need collapse across their shared edge.
-    let independent: bool = (style.containment & (WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)) != 0 or style.float_side != 0 or web_overflow_boundary(doc, node)
+    let independent: bool = web_containment_applies(out, doc.styles, node, WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT) or style.float_side != 0 or web_overflow_boundary(doc, node)
     if area.adjoining.positive >= 0 and style.display == WEB_BLOCK and pad_top == 0 and border_top == 0 and not independent and not image_tag and not video_tag and out.nodes[node].parent > 0 and not html_name_equal(out.html_source, &out.nodes[node], "caption"):
         inside.collapse_top = true
         inside.margin = web_margin_join(area.adjoining, top)
@@ -1493,8 +1493,10 @@ unsafe fn web_overflow_axes(doc: ptr<WebLayout>, node: i64) -> i64:
     let style: ptr<BrowserStyle> = &doc.styles[node]
     let x: i64 = style.overflow[0]
     let y: i64 = style.overflow[1]
-    if (x == 0 and y == 0) or doc.output.boxes[node].hidden or doc.output.nodes[node].kind != HTML_ELEMENT: return 0
-    if style.display == WEB_TABLE_ROW: return 0
+    if doc.output.boxes[node].hidden or doc.output.nodes[node].kind != HTML_ELEMENT: return 0
+    if web_containment_applies(doc.output, doc.styles, node, WEB_CONTAIN_PAINT): return 3
+    if x == 0 and y == 0: return 0
+    if style.display == WEB_TABLE_ROW or web_table_group(style.display): return 0
     if style.display == WEB_TABLE:
         # Table roots do not turn auto/scroll into scroll containers.
         if x > WEB_OVERFLOW_HIDDEN: x = 0
@@ -1568,6 +1570,7 @@ unsafe fn web_position_container(doc: ptr<WebLayout>, node: i64, positioned: boo
             let style: ptr<BrowserStyle> = &doc.styles[ancestor]
             if not fixed and style.position != WEB_POSITION_STATIC: return ancestor
             if web_transform_affects_box(style, &doc.output.boxes[ancestor]): return ancestor
+            if web_containment_applies(doc.output, doc.styles, ancestor, WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT): return ancestor
         elif doc.positions[ancestor].block: return ancestor
         ancestor = doc.output.nodes[ancestor].parent
     return 0
@@ -1856,7 +1859,7 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
             if scrolls == (0 as ptr<WebScrollPosition>) or scrolls[node].fixed_root == 0:
                 bottom = max(bottom, web_clip_overflow(&doc, clips, node, BrowserRect(box.x, box.y, box.width, box.height), false))
             if out.nodes[node].kind == HTML_ELEMENT:
-                if not ctx.stacked and web_starts_context(&ctx.styles[node], box): ctx.stacked = true
+                if not ctx.stacked and web_starts_context(out, ctx.styles, node): ctx.stacked = true
                 if not ctx.transformed and web_transform_affects_box(&ctx.styles[node], box): ctx.transformed = true
     for index in 0..out.fragment_count:
         let run: ptr<CssFlowFragment> = &out.fragments[index]

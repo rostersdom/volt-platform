@@ -182,6 +182,10 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_text_indent_applies_to_formatted_lines_and_inherits
           --require-test browser_visual.BrowserVisual.test_text_indent_distinguishes_hard_breaks_from_wraps
           --require-test browser_visual.BrowserVisual.test_overflow_clips_long_text_at_the_padding_edge_not_the_line_width
+          --require-test browser_visual.BrowserVisual.test_containment_establishes_positioning_and_paint_boundaries
+          --require-test browser_visual.BrowserVisual.test_layout_containment_isolates_child_z_index
+          --require-test browser_visual.BrowserVisual.test_paint_containment_does_not_turn_ordinary_inlines_into_containers
+          --require-test browser_visual.BrowserVisual.test_table_row_group_display_values_do_not_create_containment_clips
 
       - name: Run native CSS pixel and hit regressions
         run: >

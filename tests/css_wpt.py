@@ -41,6 +41,13 @@ REFTESTS = (
       for n, suffix in ((1, "full"), (2, "full"), (3, "vertical-stripe"), (4, "horizontal-stripe"))),
     ("css-masking/clip/clip-no-stacking-context.html", "css-masking/clip/clip-no-stacking-context-ref.html"),
     ("css-masking/clip/clip-rect-auto-001.html", "css-masking/clip/reference/clip-overflow-hidden-ref.html"),
+    *((f"css-contain/{name}.html", "reference/ref-filled-green-100px-square.xht")
+      for name in ("contain-layout-006", "contain-layout-007", "contain-paint-009")),
+    ("css-contain/contain-layout-containing-block-fixed-001.html", "css-contain/contain-paint-containing-block-fixed-001-ref.html"),
+    ("css-contain/contain-paint-015.html", "reference/pass_if_pass_below.html"),
+    ("css-contain/contain-paint-048.html", "css-contain/reference/ref-if-there-is-no-red.xht"),
+    *((f"CSS2/generated-content/{side}-content-display-{n:03d}.xht", "CSS2/generated-content/after-content-display-002-ref.xht")
+      for side in ("before", "after") for n in (8, 9, 10)),
     *((f"css-overflow/clip-{n:03d}.html", f"css-overflow/clip-{n:03d}-ref.html") for n in (3, 4, 5)),
     *((f"css-overflow/clip-{n:03d}.html", "reference/ref-filled-green-100px-square-only.html") for n in (6, 7)),
     ("css-overflow/clip-008.html", "reference/ref-filled-green-100px-square.xht"),

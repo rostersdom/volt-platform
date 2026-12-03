@@ -4,8 +4,16 @@ unsafe fn web_transform_affects_box(style: ptr<BrowserStyle>, box: ptr<CssLayout
     # Ordinary non-replaced inlines don't generate transformable boxes.
     return style.transform.list != 0 and not box.hidden and (style.display != WEB_INLINE or web_out_of_flow(style.position) or box.width > 0 or box.height > 0)
 
-unsafe fn web_starts_context(style: ptr<BrowserStyle>, box: ptr<CssLayoutBox>) -> bool:
-    return style.position == WEB_POSITION_FIXED or style.position == WEB_POSITION_STICKY or (style.position != WEB_POSITION_STATIC and style.z_index != WEB_Z_AUTO) or web_transform_affects_box(style, box)
+unsafe fn web_containment_applies(out: ptr<CssLayoutContext>, styles: ptr<BrowserStyle>, node: i64, flags: i64) -> bool:
+    let style: ptr<BrowserStyle> = &styles[node]
+    if (style.containment & flags) == 0 or style.display == 0 or style.display == WEB_TABLE_ROW or web_table_group(style.display) or out.nodes[node].kind != HTML_ELEMENT: return false
+    let parent: i64 = out.nodes[node].parent
+    let outer: i64 = styles[parent].display
+    return style.display != WEB_INLINE or web_out_of_flow(style.position) or outer == WEB_FLEX or outer == WEB_GRID
+
+unsafe fn web_starts_context(out: ptr<CssLayoutContext>, styles: ptr<BrowserStyle>, node: i64) -> bool:
+    let style: ptr<BrowserStyle> = &styles[node]
+    return style.position == WEB_POSITION_FIXED or style.position == WEB_POSITION_STICKY or (style.position != WEB_POSITION_STATIC and style.z_index != WEB_Z_AUTO) or web_transform_affects_box(style, &out.boxes[node]) or web_containment_applies(out, styles, node, WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)
 
 # Positive entries are box nodes; negative entries are one-based run indices.
 struct WebPaintCursor:
@@ -154,7 +162,7 @@ unsafe fn web_build_paint_order(out: ptr<CssLayoutContext>, styles: ptr<BrowserS
             scope[node].above = above
             if out.boxes[node].hidden or out.nodes[node].kind != HTML_ELEMENT: continue
             let style: ptr<BrowserStyle> = &styles[node]
-            let explicit: bool = web_starts_context(style, &out.boxes[node])
+            let explicit: bool = web_starts_context(out, styles, node)
             if node == root or explicit:
                 scope[node].owner = node
                 scope[node].layered = explicit

@@ -195,6 +195,13 @@ unsafe fn visual_check(path: string) -> i64:
     if browser_prepare_document(&data, "rounded-overflow.html", &page, 640) != 0: panic("rounded overflow layout failed")
     if browser_hit_test(&page, 0, 11, 1, &target[0]) > 0: panic("rounded clip leaked a corner hit")
     if browser_hit_test(&page, 0, 30, 1, &target[0]) <= 0 or (&target[0]) as string != "#curve": panic("rounded clip lost its center hit")
+    let contained: string = "<style>body{margin:0}header,footer{height:520px}main{margin-left:40px;width:30px;height:30px;contain:paint}a{position:fixed;top:10px;left:10px;width:50px;height:900px}</style><header></header><main><a href='#contained'></a></main><footer></footer>"
+    data.len = 0
+    if http_append_text(&data, contained) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "paint-contained.html", &page, 640) != 0: panic("paint containment layout failed")
+    if page.document_height != 1070: panic("paint containment did not bound scroll extent")
+    if browser_hit_test(&page, 500, 55, 33, &target[0]) <= 0 or (&target[0]) as string != "#contained": panic("contained fixed link did not scroll with its box")
+    if browser_hit_test(&page, 500, 55, 50, &target[0]) > 0: panic("contained fixed link leaked a hit")
     return 0
 
 fn main() -> i64:
