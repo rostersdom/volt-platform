@@ -182,6 +182,13 @@ unsafe fn visual_check(path: string) -> i64:
     if browser_reflow_page(&page, &spare, BrowserViewport(440, 480)) != 0: panic("overflow clip recascade failed")
     if browser_hit_test(&page, 0, 46, 25, &target[0]) <= 0 or (&target[0]) as string != "#cropped": panic("hit used an obsolete overflow clip")
     if page.document_height != 904: panic("visible overflow did not extend page height")
+    let long_link: string = "<style>body{margin:0}section{width:20px;height:30px;font:20px/30px monospace;white-space:nowrap}.vertical{overflow-y:clip}.horizontal{overflow-x:clip;padding-right:50px}</style><section class='vertical'><a href='#vertical'>MMMMMMMMMMMM</a></section><section class='horizontal'><a href='#horizontal'>MMMMMMMMMMMM</a></section>"
+    data.len = 0
+    if http_append_text(&data, long_link) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "long-line.html", &page, 640) != 0: panic("long line layout failed")
+    if browser_hit_test(&page, 0, 30, 10, &target[0]) <= 0 or (&target[0]) as string != "#vertical": panic("visible line overflow was not clickable")
+    if browser_hit_test(&page, 0, 69, 40, &target[0]) <= 0 or (&target[0]) as string != "#horizontal": panic("text in the padding box was not clickable")
+    if browser_hit_test(&page, 0, 70, 40, &target[0]) > 0: panic("clipped text outside the padding box was clickable")
     let rounded: string = "<style>body{margin:0}div{width:40px;height:40px;overflow:clip;border-radius:20px;transform:translateX(10px)}a{display:block;width:40px;height:60px}</style><div><a href='#curve'></a></div>"
     data.len = 0
     if http_append_text(&data, rounded) < 0 or bytes_push(&data, 0 as u8) < 0: return 1

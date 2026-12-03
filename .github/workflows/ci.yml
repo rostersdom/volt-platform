@@ -179,6 +179,9 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_overflow_rounds_the_padding_clip_only_when_both_axes_clip
           --require-test browser_visual.BrowserVisual.test_overflow_outside_shadow_does_not_use_visible_shadow_budget
           --require-test browser_visual.BrowserVisual.test_overflow_does_not_clip_table_rows_or_turn_tables_into_scrollers
+          --require-test browser_visual.BrowserVisual.test_text_indent_applies_to_formatted_lines_and_inherits
+          --require-test browser_visual.BrowserVisual.test_text_indent_distinguishes_hard_breaks_from_wraps
+          --require-test browser_visual.BrowserVisual.test_overflow_clips_long_text_at_the_padding_edge_not_the_line_width
 
       - name: Run native CSS pixel and hit regressions
         run: >

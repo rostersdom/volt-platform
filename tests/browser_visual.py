@@ -946,6 +946,41 @@ div{width:12px;width:4096.5%;height:10px;background:#227755}
 </style><main><div></div></main>''')
         self.assertEqual([wide.rgb(x, 5) for x in (408, 409)], [0x227755, 0xFFFFFF])
 
+    def test_text_indent_applies_to_formatted_lines_and_inherits(self):
+        (self.site / "ink.png").write_bytes(square_png())
+        image = self.render('''<!doctype html><style>body{margin:0}p,section{margin:0;width:120px;height:30px;font:16px/24px monospace}
+img{width:12px;height:12px} .first{text-indent:25%} .forced{text-indent:40px each-line} .hang{text-indent:hanging 36px}
+.negative{margin-left:20px;text-indent:-10px}
+</style><p class="first"><img src="ink.png"></p><p class="forced" style="height:60px"><img src="ink.png"><br><img src="ink.png"></p>
+<p class="hang" style="height:60px"><img src="ink.png"><br><img src="ink.png"></p>
+<section class="first"><p style="width:80px"><img src="ink.png"></p></section>
+<p class="negative"><img src="ink.png"></p>''')
+        points = ((2, 5), (31, 5), (41, 35), (41, 47), (1, 95), (37, 107), (21, 155), (11, 185))
+        self.assertEqual([image.rgb(x, y) for x, y in points], [0xFFFFFF] + [0x0898B0] * 7)
+
+    def test_text_indent_distinguishes_hard_breaks_from_wraps(self):
+        (self.site / "ink.png").write_bytes(square_png())
+        base = '''<!doctype html><style>body{margin:0}p{margin:0;width:40px}
+img{width:12px;height:12px}</style>'''
+        pictures = '<img src="ink.png">'
+        first = self.render(base + '<p style="width:50px;text-indent:30px each-line">' + pictures * 2 + '<br>' + pictures + '</p>')
+        hanging = self.render(base + '<p style="text-indent:hanging 20px each-line">' + pictures * 4 + '<br>' + pictures + '</p>')
+        points = ((0, 5), (30, 5), (0, 17), (30, 17), (0, 29), (30, 29))
+        self.assertEqual([first.rgb(x, y) for x, y in points],
+                         [0xFFFFFF, 0x0898B0, 0x0898B0, 0xFFFFFF, 0xFFFFFF, 0x0898B0])
+        self.assertEqual([hanging.rgb(x, y) for x, y in points],
+                         [0x0898B0, 0x0898B0, 0xFFFFFF, 0x0898B0, 0x0898B0, 0xFFFFFF])
+
+    def test_overflow_clips_long_text_at_the_padding_edge_not_the_line_width(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{width:20px;height:30px;font:20px/30px monospace;white-space:nowrap}
+a{color:#227755} .vertical{overflow-y:clip} .horizontal{overflow-x:clip;padding-right:50px}
+</style><section class="vertical"><a>MMMMMMMMMMMM</a></section>
+<section class="horizontal"><a>MMMMMMMMMMMM</a></section>''')
+        self.assertTrue(any(image.rgb(30, y) != 0xFFFFFF for y in range(0, 30)))
+        self.assertTrue(any(image.rgb(60, y) != 0xFFFFFF for y in range(30, 60)))
+        self.assertTrue(all(image.rgb(70, y) == 0xFFFFFF for y in range(30, 60)))
+
     def test_css_math_mixes_units_and_resolves_at_the_box(self):
         source = '''<style>:root{font-size:20px; --gutter:16px} body{margin:0}
 main {width:400px; height:100px; font-size:15px; background:#edf2f7}

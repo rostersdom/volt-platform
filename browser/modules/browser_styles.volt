@@ -134,6 +134,8 @@ struct BrowserStyle:
     clip: [4]i64
     clipped: bool
     clip_owner: i64
+    indent: i64
+    indent_mode: i64
 
 struct WebPseudo:
     style: BrowserStyle
@@ -206,7 +208,7 @@ struct WebDeclarations:
     rollback: ptr<WebRollback>
 
 # Margin/padding sides have separate cascade slots for their shorthand and longhands.
-const WEB_FIELDS: i64 = 99
+const WEB_FIELDS: i64 = 101
 const WEB_WIN_ANIMATION: i64 = WEB_FIELDS
 const WEB_WIN_TRANSITION: i64 = WEB_WIN_ANIMATION + WEB_ANIMATION_FIELDS
 const WEB_WIN_TRANSFORM: i64 = WEB_WIN_TRANSITION + WEB_TRANSITION_FIELDS * 2
@@ -229,6 +231,9 @@ const WEB_BORDER_WIDTH: i64 = 87
 const WEB_BORDER_STYLE: i64 = WEB_BORDER_WIDTH + 4
 const WEB_BORDER_COLOR: i64 = WEB_BORDER_STYLE + 4
 const WEB_BORDER_SOLID: i64 = 2
+const WEB_INDENT_FIELD: i64 = 99
+const WEB_INDENT_EACH: i64 = 1
+const WEB_INDENT_HANGING: i64 = 2
 const WEB_BORDER_ALL: i64 = 128
 const WEB_FONT_ALL: i64 = 129
 const WEB_BACKGROUND_ALL: i64 = 130
@@ -481,6 +486,25 @@ unsafe fn web_clip_parse(p: ptr<char>, start: i64, end: i64, values: ptr<i64>, m
         at = css_trivia(p, stop, end)
         if at < 0: return false
     return at == end
+
+unsafe fn web_indent_parse(p: ptr<char>, start: i64, end: i64, values: ptr<i64>, math: ptr<Buffer<WebMathNode>>) -> bool:
+    let has_length: bool = false
+    let mode: i64 = 0
+    while start < end:
+        let stop: i64 = web_component_scan(p, start, end, true)
+        let flag: i64 = 0
+        if css_range_equal(p as string, start, stop - start, "each-line"): flag = WEB_INDENT_EACH
+        elif css_range_equal(p as string, start, stop - start, "hanging"): flag = WEB_INDENT_HANGING
+        if flag != 0:
+            if (mode & flag) != 0: return false
+            mode |= flag
+        else:
+            if has_length or not web_read_inset(p, start, stop, &values[0], math) or values[0] == WEB_INSET_AUTO: return false
+            has_length = true
+        start = css_trivia(p, stop, end)
+        if start < 0: return false
+    values[1] = mode
+    return has_length
 
 fn web_has_percentage(length: i64) -> bool:
     if web_math_handle(length): return web_math_percentage(length)
@@ -1048,6 +1072,7 @@ unsafe fn web_property_field(source: string, decl: ptr<CssDeclaration>) -> i64:
     if css_property_equal(source, decl, "float"): return WEB_FLOAT_FIELD
     if css_property_equal(source, decl, "visibility"): return WEB_VISIBILITY_FIELD
     if css_property_equal(source, decl, "clip"): return WEB_CLIP_FIELD
+    if css_property_equal(source, decl, "text-indent"): return WEB_INDENT_FIELD
     return -1
 
 unsafe fn web_overflow(source: string, start: i64, end: i64) -> i64:
@@ -1131,6 +1156,7 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         if css_value_equal(source, decl, "visible"): result = 0
         elif css_value_equal(source, decl, "hidden"): result = 1
     elif field == WEB_CLIP_FIELD: return web_clip_parse(p, start, end, &value.values[0], math)
+    elif field == WEB_INDENT_FIELD: return web_indent_parse(p, start, end, &value.values[0], math)
     elif field == WEB_POSITION_FIELD:
         if css_value_equal(source, decl, "static"): result = WEB_POSITION_STATIC
         elif css_value_equal(source, decl, "relative"): result = WEB_POSITION_RELATIVE
@@ -1385,6 +1411,7 @@ unsafe fn web_choose(state: ptr<WebDeclarations>, value: ptr<WebValue>, rank: i6
     elif value.field == WEB_INSET_ALL: web_win_series(state, value, rank, WEB_TOP_FIELD, 4)
     elif value.field == WEB_OVERFLOW_ALL: web_win_series(state, value, rank, WEB_OVERFLOW_X, 2)
     elif value.field == WEB_CLIP_FIELD: web_win_series(state, value, rank, WEB_CLIP_FIELD, 5)
+    elif value.field == WEB_INDENT_FIELD: web_win_series(state, value, rank, WEB_INDENT_FIELD, 2)
     elif value.field == WEB_PADDING_ALL or value.field == WEB_MARGIN_ALL:
         let side: i64 = 0
         let start: i64 = 7
@@ -1469,7 +1496,7 @@ unsafe fn web_replay_values(state: ptr<WebDeclarations>, content: ptr<WebContent
         if history[i].value.deferred or value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER:
             has_rollback = true
             break
-    let rollback: [117]WebRollback  # WEB_WINNERS
+    let rollback: [119]WebRollback  # WEB_WINNERS
     if has_rollback:
         if count > 1: qsort(history as ptr<char>, count as u64, sizeof(WebCascadeValue) as u64, callback(web_candidate_order))
         state.rollback = &rollback[0]
@@ -1586,6 +1613,8 @@ unsafe fn web_inherited(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>):
         style.whitespace = parent.whitespace
         style.invisible = parent.invisible
         style.clip_owner = parent.clip_owner
+        style.indent = parent.indent
+        style.indent_mode = parent.indent_mode
     style.background = -1
     style.display = WEB_INLINE
     style.width = WEB_AUTO
@@ -1708,6 +1737,8 @@ unsafe fn web_computed_field(style: ptr<BrowserStyle>, field: i64) -> i64:
     if field >= WEB_BORDER_COLOR and field < WEB_BORDER_COLOR + 4: return style.border_color[field - WEB_BORDER_COLOR]
     if field >= WEB_BORDER_STYLE and field < WEB_BORDER_COLOR: return style.border_style[field - WEB_BORDER_STYLE]
     if field >= WEB_BORDER_WIDTH and field < WEB_BORDER_STYLE: return web_border_edge(style, field - WEB_BORDER_WIDTH)
+    if field == WEB_INDENT_FIELD: return style.indent
+    if field == WEB_INDENT_FIELD + 1: return style.indent_mode
     if field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: return style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST]
     return style.inset[field - WEB_TOP_FIELD]
 
@@ -1796,6 +1827,8 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
             elif field >= WEB_BORDER_WIDTH and field < WEB_BORDER_STYLE:
                 if item.value == WEB_VALUE_INITIAL or (item.value == WEB_VALUE_INHERIT and parent == (0 as ptr<BrowserStyle>)): v = 3
                 style.border_width[field - WEB_BORDER_WIDTH] = web_bind_length(v, math, style.font, root[0])
+            elif field == WEB_INDENT_FIELD: style.indent = web_bind_offset(v, math, style.font, root[0])
+            elif field == WEB_INDENT_FIELD + 1: style.indent_mode = v
             elif field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST] = web_bind_length(v, math, style.font, root[0])
             elif field >= WEB_TOP_FIELD and field < WEB_TOP_FIELD + 4:
                 # Unlike nonnegative sizes, inset math is allowed to evaluate below zero.
@@ -2022,7 +2055,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
             web_var_begin(&vars, i)
             pending.storage.len = 0
             candidates.storage.len = 0
-            let winners: [117]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
+            let winners: [119]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
             let inline: [4097]char
             let inline_length: i64 = 0
             if not sheet.block_inline:

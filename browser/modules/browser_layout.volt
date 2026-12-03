@@ -166,6 +166,10 @@ struct WebFlow:
     height_basis: i64
     collapse_top: bool
     leading: i64
+    indent: i64
+    indent_mode: i64
+    first_line_ended: bool
+    forced_line: bool
 
 struct WebBlock:
     x: i64
@@ -242,10 +246,27 @@ unsafe fn web_current(doc: ptr<WebLayout>) -> i64:
     if doc.transfer == (0 as ptr<HttpTransfer>): return 0
     return min(0, http_transfer_remaining(doc.transfer))
 
+unsafe fn web_line_indent(flow: ptr<WebFlow>) -> i64:
+    let indented: bool = not flow.first_line_ended or (flow.forced_line and (flow.indent_mode & WEB_INDENT_EACH) != 0)
+    if (flow.indent_mode & WEB_INDENT_HANGING) != 0: indented = not indented
+    if indented: return flow.indent
+    return 0
+
+unsafe fn web_set_indent(doc: ptr<WebLayout>, flow: ptr<WebFlow>, style: ptr<BrowserStyle>):
+    flow.indent = web_inset_pixels(style.indent, flow.width, doc.math)
+    flow.indent_mode = style.indent_mode
+    flow.first_line_ended = false
+    flow.forced_line = false
+
+unsafe fn web_inline_cursor(out: ptr<CssLayoutContext>, flow: ptr<WebFlow>) -> i64:
+    let indent: i64 = web_line_indent(flow)
+    if flow.first == out.fragment_count: return flow.x + indent
+    return flow.x + indent + (flow.used - indent * PANGO_SCALE + PANGO_SCALE / 2) / PANGO_SCALE
+
 unsafe fn web_flush(doc: ptr<WebLayout>, flow: ptr<WebFlow>):
     let out: ptr<CssLayoutContext> = doc.output
     if flow.first < out.fragment_count:
-        let pixels: i64 = (flow.used + PANGO_SCALE / 2) / PANGO_SCALE
+        let pixels: i64 = web_inline_cursor(out, flow) - flow.x
         let shift: i64 = 0
         if flow.align == 1: shift = max(0, (flow.width - pixels) / 2)
         elif flow.align == 2: shift = max(0, flow.width - pixels)
@@ -262,6 +283,8 @@ unsafe fn web_flush(doc: ptr<WebLayout>, flow: ptr<WebFlow>):
             i += 1
         flow.y += max(1, flow.ascent + flow.descent)
         flow.margin = WebMargin(0, 0)
+        flow.first_line_ended = true
+        flow.forced_line = false
     flow.first = out.fragment_count
     flow.used = 0
     flow.ascent = 0
@@ -274,13 +297,19 @@ unsafe fn web_fragment(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: WebTextSty
     if flow.collapse_top:
         flow.collapse_top = false
         flow.margin = WebMargin(0, 0)
+    let indent: i64 = web_line_indent(flow)
+    if flow.first == out.fragment_count: flow.used = indent * PANGO_SCALE
     let i: i64 = 0
     while i < length:
         out.text_bytes[out.text_length + i] = text[i]
         i += 1
-    let start: i64 = (flow.used + PANGO_SCALE / 2) / PANGO_SCALE
-    let end: i64 = (flow.used + measure.width + PANGO_SCALE / 2) / PANGO_SCALE
-    out.fragments[out.fragment_count] = CssFlowFragment(item.node, out.text_length, length, flow.x + start, flow.y, item.style.color, flow.x, flow.y, flow.width, 2147483647, end - start, measure.height, measure.baseline, item.pseudo, item.paint_after)
+    let laid: i64 = flow.used - indent * PANGO_SCALE
+    let start: i64 = indent + (laid + PANGO_SCALE / 2) / PANGO_SCALE
+    let end: i64 = indent + (laid + measure.width + PANGO_SCALE / 2) / PANGO_SCALE
+    let clip_start: i64 = min(0, indent)
+    # Line width determines wrapping, not the overflow clip used for paint and hits.
+    let clip_width: i64 = max(flow.width, end) - clip_start
+    out.fragments[out.fragment_count] = CssFlowFragment(item.node, out.text_length, length, flow.x + start, flow.y, item.style.color, flow.x + clip_start, flow.y, clip_width, 2147483647, end - start, measure.height, measure.baseline, item.pseudo, item.paint_after)
     out.text_length += length
     out.fragment_count += 1
     flow.used += measure.width
@@ -343,6 +372,8 @@ unsafe fn web_line_break(doc: ptr<WebLayout>, flow: ptr<WebFlow>, style: ptr<Bro
     if before == flow.y: flow.y += web_measure(doc.metrics, style, " " as ptr<char>, 1).height
     flow.margin = WebMargin(0, 0)
     flow.collapse_top = false
+    flow.first_line_ended = true
+    flow.forced_line = true
 
 unsafe fn web_attr_pixels(doc: ptr<WebLayout>, node: i64, name: string) -> i64:
     let index: i64 = css_find_html_attribute(doc.output.html_source, &doc.output.nodes[node], doc.attrs, name)
@@ -510,7 +541,8 @@ unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: Web
     let marker: i64 = out.fragment_count
     let byte_start: i64 = out.text_length
     out.fragment_count += 1
-    let inside: WebFlow = WebFlow(x + pad_left, y + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, WebMargin(0, 0), style.align, false, WEB_AUTO, false, 0)
+    let inside: WebFlow = WebFlow(x + pad_left, y + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, WebMargin(0, 0), style.align, false, WEB_AUTO, false, 0, 0, 0, false, false)
+    web_set_indent(doc, &inside, style)
     let status: i64 = web_text(doc, &inside, item, text, length)
     if status < 0: return status
     web_flush(doc, &inside)
@@ -528,6 +560,8 @@ unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: Web
     flow.y = y + height + bottom
     flow.margin = web_margin_join(WebMargin(0, 0), bottom)
     flow.first = out.fragment_count
+    flow.first_line_ended = true
+    flow.forced_line = true
     return 0
 
 unsafe fn web_generated_flow(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64, kind: i64) -> i64:
@@ -576,6 +610,8 @@ unsafe fn web_intrinsic_text(doc: ptr<WebLayout>, node: i64, limit: i64) -> i64:
             if pixels >= 0: generated = pixels * PANGO_SCALE
             block_width = max(block_width, generated)
         else: width += generated
+    if width > 0 and (style.indent_mode & WEB_INDENT_HANGING) == 0:
+        width += web_inset_pixels(style.indent, 0, doc.math) * PANGO_SCALE
     width = max(width, block_width)
     if width == 0 and override == (0 as ptr<CssTextOverride>) and token.kind != HTML_TEXT_NODE and token.first_child < 0: return 1
     return min(limit, (width + PANGO_SCALE - 1) / PANGO_SCALE)
@@ -775,7 +811,8 @@ unsafe fn web_flex_distribute(doc: ptr<WebLayout>, items: ptr<WebFlexItem>, firs
 unsafe fn web_flex_place(doc: ptr<WebLayout>, child: i64, area: WebBlock, depth: i64) -> i64:
     let out: ptr<CssLayoutContext> = doc.output
     if out.nodes[child].kind == HTML_ELEMENT: return web_block(doc, child, area, depth + 1, 0 as ptr<i64>)
-    let flow: WebFlow = WebFlow(area.x, area.y, max(1, area.width), 0, out.fragment_count, 0, 0, WebMargin(0, 0), doc.styles[child].align, false, area.height, false, 0)
+    let flow: WebFlow = WebFlow(area.x, area.y, max(1, area.width), 0, out.fragment_count, 0, 0, WebMargin(0, 0), doc.styles[child].align, false, area.height, false, 0, 0, 0, false, false)
+    web_set_indent(doc, &flow, &doc.styles[child])
     let status: i64 = web_text_node(doc, &flow, child)
     if status < 0: return status
     web_flush(doc, &flow)
@@ -1096,6 +1133,7 @@ unsafe fn web_columns(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth:
                     row_height = web_grid_row_height(style, row, flow.height_basis, doc.math)
             first = -1
             flow.y = max(y, bottom)
+            web_set_indent(doc, flow, child_style)
             let status: i64 = web_text_node(doc, flow, child)
             if status < 0: return status
             web_flush(doc, flow)
@@ -1230,7 +1268,8 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
         else: x += extra
     let y: i64 = area.y + web_margin_delta(area.adjoining, top)
     out.boxes[node] = CssLayoutBox(x, y, width, 0, false)
-    let inside: WebFlow = WebFlow(x + border_left + pad_left, y + border_top + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, WebMargin(0, 0), style.align, false, WEB_AUTO, false, 0)
+    let inside: WebFlow = WebFlow(x + border_left + pad_left, y + border_top + pad_top, max(1, width - horizontal), 0, out.fragment_count, 0, 0, WebMargin(0, 0), style.align, false, WEB_AUTO, false, 0, 0, 0, false, false)
+    if not image_tag and not video_tag: web_set_indent(doc, &inside, style)
     # shortcut: empty boxes and trailing parent/child margins still need collapse across their shared edge.
     let independent: bool = (style.containment & (WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)) != 0 or style.float_side != 0 or web_overflow_boundary(doc, node)
     if area.adjoining.positive >= 0 and style.display == WEB_BLOCK and pad_top == 0 and border_top == 0 and not independent and not image_tag and not video_tag and out.nodes[node].parent > 0 and not html_name_equal(out.html_source, &out.nodes[node], "caption"):
@@ -1362,7 +1401,7 @@ unsafe fn web_contents(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth
             if hidden < 0: return hidden
         elif web_out_of_flow(style.position):
             # shortcut: auto insets follow the flow cursor, not hypothetical box alignment.
-            let x: i64 = flow.x + (flow.used + PANGO_SCALE / 2) / PANGO_SCALE
+            let x: i64 = web_inline_cursor(out, flow)
             let y: i64 = flow.y
             if style.display != WEB_INLINE:
                 x = flow.x
@@ -1389,13 +1428,15 @@ unsafe fn web_contents(doc: ptr<WebLayout>, node: i64, flow: ptr<WebFlow>, depth
             flow.margin = WebMargin(0, 0)
             if style.float_side == 0: flow.margin = web_margin_join(flow.margin, web_margin(style, 2, flow.width, doc.math))
             flow.first = out.fragment_count
+            flow.first_line_ended = true
+            flow.forced_line = true
         elif html_name_equal(out.html_source, token, "img"):
             let status: i64 = web_image(doc, flow, child, -2)
             if status < 0: return status
         else:
             let first: i64 = out.fragment_count
             let positioned: bool = (style.position == WEB_POSITION_RELATIVE or style.position == WEB_POSITION_STICKY) and not doc.measuring
-            if positioned: out.boxes[child].x = flow.x + (flow.used + PANGO_SCALE / 2) / PANGO_SCALE
+            if positioned: out.boxes[child].x = web_inline_cursor(out, flow)
             out.boxes[child].y = flow.y
             let status: i64 = web_contents(doc, child, flow, depth + 1)
             if status < 0: return status
@@ -1787,7 +1828,7 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
     let doc: WebLayout = WebLayout(out, ctx.styles, ctx.generated, &ctx.visual.images, ctx.attrs, &metrics, scratch.data as ptr<char>, largest + 1, __volt_strlen(out.html_source), ctx.overrides, ctx.transfer, 1, &flex_items, &flex_lines, &flex_measures, &measure_boxes, -1, false, &ctx.math, positions, &grid_overflow, edges)
     out.fragment_count = 0
     out.text_length = 0
-    let flow: WebFlow = WebFlow(0, 0, out.viewport_width, 0, 0, 0, 0, WebMargin(0, 0), 0, false, WEB_AUTO, false, 0)
+    let flow: WebFlow = WebFlow(0, 0, out.viewport_width, 0, 0, 0, 0, WebMargin(0, 0), 0, false, WEB_AUTO, false, 0, 0, 0, false, false)
     let status: i64 = web_contents(&doc, 0, &flow, 0)
     if status < 0: return status
     web_flush(&doc, &flow)

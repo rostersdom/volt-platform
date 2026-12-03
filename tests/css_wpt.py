@@ -23,6 +23,11 @@ REFTESTS = (
     ("css-cascade/all-prop-inherit-color.html", "css-cascade/reference/ref-green-text.html"),
     ("css-conditional/at-supports-010.html", "css-conditional/at-supports-001-ref.html"),
     ("CSS2/positioning/position-relative-032.xht", "CSS2/positioning/position-relative-032-ref.xht"),
+    *((f"CSS2/text/{name}.xht", f"CSS2/text/{reference}.xht") for name, reference in (
+        ("text-indent-113", "text-indent-113-ref-margin"),
+        ("text-indent-115", "text-indent-115-ref-block-margin"),
+        ("text-indent-overflow-002", "text-indent-overflow-002-ref"),
+    )),
     *((f"CSS2/margin-padding-clear/{name}.xht", f"CSS2/margin-padding-clear/{name}-ref.xht")
       for name in ("margin-collapse-003", "margin-left-007", "margin-left-019", "margin-left-031")),
     *((f"CSS2/borders/{name}.xht", f"CSS2/borders/{reference}-ref.xht") for name, reference in (
