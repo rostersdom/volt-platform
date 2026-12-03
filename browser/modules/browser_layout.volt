@@ -23,6 +23,7 @@ struct BrowserVisual:
     transform_scroll: i64
     view_transforms: Buffer<WebTransform>
     overflow_clips: Buffer<WebOverflowClip>
+    cssom_edges: Buffer<WebBoxEdges>
 
 struct WebAnimationPaint:
     color: i64
@@ -110,6 +111,11 @@ struct WebOverflowClip:
     parent: i64
     axes: i64  # 1 for x, 2 for y.
 
+struct WebBoxEdges:
+    horizontal: i64
+    vertical: i64
+    placed: bool
+
 struct WebLayout:
     output: ptr<CssLayoutContext>
     styles: ptr<BrowserStyle>
@@ -132,6 +138,7 @@ struct WebLayout:
     math: ptr<WebMathView>
     positions: ptr<WebPositionLayout>
     grid_overflow: ptr<Buffer<WebGridOverflow>>
+    cssom_edges: ptr<WebBoxEdges>
 
 struct WebMargin:
     positive: i64
@@ -194,6 +201,7 @@ unsafe fn browser_visual_free(visual: ptr<BrowserVisual>):
     buffer_free(&visual.transitions)
     buffer_free(&visual.scroll_positions)
     buffer_free(&visual.overflow_clips)
+    buffer_free(&visual.cssom_edges)
     buffer_free(&visual.view_transforms)
     buffer_free(&visual.generated.slots)
     buffer_free(&visual.generated.entries)
@@ -1305,6 +1313,8 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
     if maximum >= 0: height = min(maximum, height)
     height = max(vertical, max(height, minimum))
     out.boxes[node] = CssLayoutBox(x, y, width, height, false)
+    if not doc.measuring and doc.cssom_edges != (0 as ptr<WebBoxEdges>):
+        doc.cssom_edges[node] = WebBoxEdges(horizontal, vertical, true)
     if not doc.measuring and style.display == WEB_GRID and inside.y > y + height:
         if buffer_push(doc.grid_overflow, WebGridOverflow(node, inside.y - y)) < 0: return -12
     if video_tag and width > horizontal and height > vertical:
@@ -1716,6 +1726,7 @@ struct BrowserVisualLayout:
     positioned: bool
     scroll_positions: ptr<Buffer<WebScrollPosition>>
     overflow_clips: ptr<Buffer<WebOverflowClip>>
+    cssom_edges: ptr<Buffer<WebBoxEdges>>
     stacked: bool
     transformed: bool
 
@@ -1767,7 +1778,13 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
     if ctx.positioned:
         if buffer_reserve(&positioning, out.node_count) < 0: return -12
         positions = buffer_data(&positioning)
-    let doc: WebLayout = WebLayout(out, ctx.styles, ctx.generated, &ctx.visual.images, ctx.attrs, &metrics, scratch.data as ptr<char>, largest + 1, __volt_strlen(out.html_source), ctx.overrides, ctx.transfer, 1, &flex_items, &flex_lines, &flex_measures, &measure_boxes, -1, false, &ctx.math, positions, &grid_overflow)
+    let edges: ptr<WebBoxEdges> = 0 as ptr<WebBoxEdges>
+    if ctx.cssom_edges != (0 as ptr<Buffer<WebBoxEdges>>):
+        if buffer_reserve(ctx.cssom_edges, out.node_count) < 0: return -12
+        ctx.cssom_edges.storage.len = out.node_count * sizeof(WebBoxEdges)
+        edges = buffer_data(ctx.cssom_edges)
+        for node in 0..out.node_count: edges[node].placed = false
+    let doc: WebLayout = WebLayout(out, ctx.styles, ctx.generated, &ctx.visual.images, ctx.attrs, &metrics, scratch.data as ptr<char>, largest + 1, __volt_strlen(out.html_source), ctx.overrides, ctx.transfer, 1, &flex_items, &flex_lines, &flex_measures, &measure_boxes, -1, false, &ctx.math, positions, &grid_overflow, edges)
     out.fragment_count = 0
     out.text_length = 0
     let flow: WebFlow = WebFlow(0, 0, out.viewport_width, 0, 0, 0, 0, WebMargin(0, 0), 0, false, WEB_AUTO, false, 0)

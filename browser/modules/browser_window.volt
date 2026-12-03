@@ -553,7 +553,11 @@ unsafe fn browser_poll_script_click(c: ptr<BrowserControls>, controller: ptr<Bro
         return false
     let js: ptr<BrowserJs> = &page.storage.js
     let reply: BrowserJsReply
+    if page.visual:
+        js.style_context = page as ptr<char>
+        js.style_read = callback(browser_js_read_style)
     let result: i64 = browser_js_poll_click(js, click, &reply)
+    browser_js_clear_style_context(js)
     if result == 0: return false
     click.pid = 0
     if result < 0:

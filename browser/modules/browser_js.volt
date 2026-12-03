@@ -41,6 +41,8 @@ struct BrowserJs:
     notice: i64
     viewport_width: i64
     viewport_height: i64
+    style_context: ptr<char>
+    style_read: fnptr<(ptr<char>, i64, i64) -> i64>
 
 struct BrowserJsDocument:
     source: string
@@ -298,8 +300,9 @@ unsafe fn browser_worker_helper(name: string) -> i64:
 unsafe fn browser_js_spawn(js: ptr<BrowserJs>) -> i64:
     let worker: BrowserWorker
     let agent: string = browser_user_agent()
-    let status: i64 = browser_worker_spawn_extra("volt-js-modern", -1, agent, "--css-supports-v1", &worker)
-    if status == -2: status = browser_worker_spawn_extra("volt-js", -1, agent, "--css-supports-v1", &worker)
+    let computed: bool = js.style_context != (0 as ptr<char>)
+    let status: i64 = browser_worker_spawn_extra("volt-js-modern", -1, agent, "--css-supports-v1", computed, &worker)
+    if status == -2: status = browser_worker_spawn_extra("volt-js", -1, agent, "--css-supports-v1", computed, &worker)
     if status < 0: return status
     js.pid = worker.pid
     js.child = worker.child
@@ -307,9 +310,9 @@ unsafe fn browser_js_spawn(js: ptr<BrowserJs>) -> i64:
     return 0
 
 unsafe fn browser_worker_spawn(name: string, input: i64, argument: string, worker: ptr<BrowserWorker>) -> i64:
-    return browser_worker_spawn_extra(name, input, argument, "", worker)
+    return browser_worker_spawn_extra(name, input, argument, "", false, worker)
 
-unsafe fn browser_worker_spawn_extra(name: string, input: i64, argument: string, extra: string, worker: ptr<BrowserWorker>) -> i64:
+unsafe fn browser_worker_spawn_extra(name: string, input: i64, argument: string, extra: string, computed: bool, worker: ptr<BrowserWorker>) -> i64:
     let helper: i64 = browser_worker_helper(name)
     if helper < 0: return helper
     defer close(helper)
@@ -322,9 +325,10 @@ unsafe fn browser_worker_spawn_extra(name: string, input: i64, argument: string,
     args[0] = name as ptr<char>
     if argument != "": args[1] = argument as ptr<char>
     if extra != "": args[2] = extra as ptr<char>
-    let env: [2]ptr<char>
+    let env: [3]ptr<char>
     # Old workers still get their original flag; only new workers use this capability.
     if extra == "--css-supports-v1": env[0] = "VOLT_JS_MEDIA_QUERIES=1" as ptr<char>
+    if computed: env[1] = "VOLT_JS_COMPUTED_STYLE=1" as ptr<char>
     let pair: [2]i32
     let status: i64 = __volt_js_socketpair(&pair[0])
     if status < 0: return status
@@ -398,6 +402,13 @@ fn browser_js_reply_size(length: i64) -> i64:
 unsafe fn browser_js_css_probe(js: ptr<BrowserJs>, data: ptr<char>, size: i64) -> i64:
     let length: i64 = size - 8
     let property: i64 = (data as ptr<i64>)[0]
+    if property == -3:
+        if size != 24 or js.style_context == (0 as ptr<char>): return -22
+        let slot: i64 = (data as ptr<i64>)[1]
+        let key: i64 = (data as ptr<i64>)[2]
+        if slot < 0 or slot >= js.target_count or key < 0 or key > 12: return -22
+        let read_style: fnptr<(ptr<char>, i64, i64) -> i64> = js.style_read
+        return read_style(js.style_context, js.targets[slot], key)
     if property < -2 or (property != -2 and (length == 0 or property >= length)) or not browser_js_valid_text(data + 8, length): return -22
     data[size] = '\0'
     if property == -2:

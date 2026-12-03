@@ -239,6 +239,35 @@ document.getElementById('out').textContent = 'Matched';
             self.assertEqual(run.stderr, "")
         self.assertEqual(page.with_suffix(".png").read_bytes(), expected.with_suffix(".png").read_bytes())
 
+    def test_get_computed_style_reads_the_native_cascade_and_used_box_size(self):
+        page = self.html("computed-style", '''<!doctype html><style>body{margin:0;color:#224466;font-size:20px}
+@layer low, high;
+@layer low{#probe{border-right:3px solid red;color:inherit}}
+@layer high{#probe{border-right-width:revert-layer;color:unset}}
+@media (min-width:640px){#probe{width:calc(5em + 4px);height:10px;padding:calc(5% + 2px)}}
+</style><section style="width:200px"><div id="probe"></div></section><p id="out">Fallback</p>
+<p id="hidden" style="display:none;width:25.5%"></p><script>
+var element = document.getElementById('probe');
+var style = getComputedStyle(element);
+if (style.color !== 'rgb(34, 68, 102)' || style.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
+    style.width !== '104px' || style.height !== '10px' || style.display !== 'block' ||
+    style.getPropertyValue('BORDER-RIGHT-WIDTH') !== '3px' || style.borderTopWidth !== '0px' ||
+    style.visibility !== 'visible' || style.fontSize !== '20px' || style.getPropertyValue('not-a-property') !== '' ||
+    getComputedStyle(document.getElementById('hidden')).width !== '25.5%') {
+    throw new Error('computed values');
+}
+var invalid = false;
+try { getComputedStyle({id:'probe'}); } catch (error) { invalid = error instanceof TypeError; }
+if (!invalid) throw new Error('element identity');
+document.getElementById('out').textContent = 'Computed';
+</script>''')
+        expected = self.html("computed-style-ref", page.read_text().split('<script>', 1)[0].replace('Fallback', 'Computed'))
+        for source in (page, expected):
+            run = subprocess.run([str(self.viewer), "--screenshot", str(source.with_suffix(".png")), "--js", str(source)],
+                                 env={"PATH": ""}, cwd=self.dir, text=True, capture_output=True, timeout=4, check=True)
+            self.assertEqual(run.stderr, "")
+        self.assertEqual(page.with_suffix(".png").read_bytes(), expected.with_suffix(".png").read_bytes())
+
     def test_relative_external_redirect_and_inline_scripts_share_document_order(self):
         routes = {
             "/dir/step.js?v=1&k=2": redirect("?final=1"),
@@ -455,7 +484,9 @@ document.getElementById('out').textContent = 'Matched';
             self.assertEqual(child.returncode, 0)
 
     def test_clicks_keep_state_reflow_and_reset_on_navigation(self):
-        markup = '''<style>button { display: block }</style>
+        markup = '''<style>button { display: block }
+@media (width = 620px) and (height < 400px) { #out { color: rgb(34, 85, 119) } }
+</style>
 <p id="out">Initial</p><p><a id="run" href="#not-opened">Run</a></p><button id="hang">Hang</button>
 <p><a href="plain.html">Next</a></p>'''
         code = (FIXTURES / "browser_javascript_click.js").read_text(encoding="utf-8")

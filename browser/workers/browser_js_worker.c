@@ -26,13 +26,14 @@ static struct { int64_t node, length; int modified; unsigned char text[TEXT_BYTE
 static size_t element_count;
 static char code[CODE_BYTES + 1];
 static int dirty;
-static int css_enabled, media_enabled;
+static int css_enabled, media_enabled, style_enabled;
 
 static const char bootstrap[] =
-    "(function(record, agent, probe, mediaQueries) {'use strict';"
+    "(function(record, agent, probe, mediaQueries, computedStyle) {'use strict';"
     "var create=Object.create, define=Object.defineProperty, str=String, typeError=TypeError;"
     "var apply=Function.prototype.call.bind(Function.prototype.apply);"
     "var ids=create(null), nodes=create(null), api=create(null);"
+    "var elements=create(null), count=0;"
     "var navigator=create(null);define(navigator,'userAgent',{value:agent,enumerable:true});"
     "define(this,'navigator',{value:Object.freeze(navigator),enumerable:true});"
     "if(probe){"
@@ -46,6 +47,51 @@ static const char bootstrap[] =
     "   return probe(first,str(arguments[1]));"
     " }};"
     " define(this,'CSS',{value:css,writable:true,configurable:true,enumerable:true});"
+    "}"
+    "if(computedStyle){"
+    " var kebab=['color','background-color','display','visibility','font-size','border-top-width',"
+    " 'border-right-width','border-bottom-width','border-left-width','width','height','font-weight','font-style'];"
+    " var camel=['color','backgroundColor','display','visibility','fontSize','borderTopWidth',"
+    " 'borderRightWidth','borderBottomWidth','borderLeftWidth','width','height','fontWeight','fontStyle'];"
+    " var names=create(null), lower=Function.prototype.call.bind(String.prototype.toLowerCase), round=Math.round;"
+    " for(var i=0;i<kebab.length;i++)names[kebab[i]]=i;"
+    " var display=['none','inline','block','flex','grid','table','table-row','flow-root'];"
+    " function serialize(key,value){"
+    "   if(key<2){"
+    "     if(!value)return 'rgba(0, 0, 0, 0)';"
+    "     var color=value-1,rgb=((color>>>16)&255)+', '+((color>>>8)&255)+', '+(color&255);"
+    "     if(color<=16777215)return 'rgb('+rgb+')';"
+    "     var alpha=color>>>24, a=round(alpha*100/255)/100;"
+    "     if(round(a*255)!==alpha)a=round(alpha*1000/255)/1000;"
+    "     return 'rgba('+rgb+', '+a+')';"
+    "   }"
+    "   if(key===2)return display[value];"
+    "   if(key===3)return value?'hidden':'visible';"
+    "   if(key===9||key===10){"
+    "     if(value>1000000)return (value-1000001)+'px';"
+    "     if(value===1000000)return '';"
+    "     return value>1?(value-2)/100+'%':value?'fit-content':'auto';"
+    "   }"
+    "   if(key===11)return str(value);"
+    "   if(key===12)return value===2?'italic':value===1?'oblique':'normal';"
+    "   return value+'px';"
+    " }"
+    " define(this,'getComputedStyle',{writable:true,configurable:true,enumerable:true,value:function getComputedStyle(element){"
+    "   if(new.target)throw new typeError('getComputedStyle is not a constructor');"
+    "   var slot=0;while(slot<count&&elements[slot]!==element)slot++;"
+    "   if(slot===count)throw new typeError('Expected an Element');"
+    "   var result=create(null), pseudo=arguments[1];"
+    "   var supported=pseudo==null||str(pseudo)==='';"
+    "   function read(key){return supported?serialize(key,probe(slot,key,'',true)):'';}"
+    "   for(var i=0;i<kebab.length;i++)(function(key){"
+    "     var desc={get:function(){return read(key);},enumerable:true};"
+    "     define(result,camel[key],desc);if(camel[key]!==kebab[key])define(result,kebab[key],desc);"
+    "   })(i);"
+    "   define(result,'getPropertyValue',{value:function getPropertyValue(name){"
+    "     if(arguments.length===0||typeof name==='symbol')throw new typeError('Expected a property name');"
+    "     var key=names[lower(str(name))];return key===undefined?'':read(key);"
+    "   }});return result;"
+    " }});"
     "}"
     "if(mediaQueries){"
     " var trim=Function.prototype.call.bind(String.prototype.trim);"
@@ -93,7 +139,7 @@ static const char bootstrap[] =
     " define(el,'textContent',{get:function(){return text;},set:function(v){"
     "   var s=v===null?'':str(v);if(s!==text){record(slot,s);text=s;}"
     " },enumerable:true});"
-    " if(!ids[id])ids[id]=el;nodes[node]=[el,fire];"
+    " if(!ids[id])ids[id]=el;nodes[node]=[el,fire];elements[slot]=el;count=slot+1;"
     "};"
     "api.ready=function(){failed=false;docFire('DOMContentLoaded',{type:'DOMContentLoaded',target:doc,currentTarget:doc});return failed;};"
     "api.click=function(path){"
@@ -126,6 +172,14 @@ static int64_t receive_word(int64_t min, int64_t max) {
 }
 
 static void send_word(int64_t value) { io_exact(&value, sizeof(value), 1); }
+
+static int64_t css_style_query(int64_t slot, int64_t key) {
+    send_word(-24);
+    send_word(-3);
+    send_word(slot);
+    send_word(key);
+    return receive_word(0, UINT32_MAX + INT64_C(1));
+}
 
 static int css_query(const char *first, size_t length, const char *second, size_t value_length, int media) {
     if (length > CSS_QUERY_BYTES || value_length > CSS_QUERY_BYTES ||
@@ -222,6 +276,10 @@ static duk_ret_t record_text(duk_context *ctx) {
 
 static duk_ret_t probe_css(duk_context *ctx) {
     duk_idx_t count = duk_get_top(ctx);
+    if (count == 4 && style_enabled) {
+        duk_push_number(ctx, (duk_double_t)css_style_query(duk_require_uint(ctx, 0), duk_require_uint(ctx, 1)));
+        return 1;
+    }
     int media = count == 3 && media_enabled;
     int pair = !media && count > 1;
     duk_size_t length, value_length = 0;
@@ -314,6 +372,11 @@ static JSValue record_text(JSContext *context, JSValueConst self, int argc, JSVa
 
 static JSValue probe_css(JSContext *context, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
+    if (argc == 4 && style_enabled) {
+        int32_t slot, key;
+        if (JS_ToInt32(context, &slot, argv[0]) < 0 || JS_ToInt32(context, &key, argv[1]) < 0) return JS_EXCEPTION;
+        return JS_NewInt64(context, css_style_query(slot, key));
+    }
     int media = argc == 3 && media_enabled;
     int pair = !media && argc > 1;
     if (!argc || !JS_IsString(argv[0]) || (pair && !JS_IsString(argv[1]))) return JS_FALSE;
@@ -344,9 +407,9 @@ static int engine_init(const char *agent) {
     if (JS_IsException(fn)) return 1;
     JSValue args[] = {JS_NewCFunction(ctx, record_text, "record", 2), JS_NewString(ctx, agent),
                       css_enabled ? JS_NewCFunction(ctx, probe_css, "probe", 2) : JS_UNDEFINED,
-                      JS_NewBool(ctx, media_enabled)};
+                      JS_NewBool(ctx, media_enabled), JS_NewBool(ctx, style_enabled)};
     if (JS_IsException(args[0]) || JS_IsException(args[1]) || JS_IsException(args[2])) return 1;
-    api = JS_Call(ctx, fn, global, 4, args);
+    api = JS_Call(ctx, fn, global, 5, args);
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, args[0]);
     JS_FreeValue(ctx, args[1]);
@@ -445,7 +508,8 @@ static int engine_init(const char *agent) {
     if (css_enabled) duk_push_c_function(ctx, probe_css, DUK_VARARGS);
     else duk_push_undefined(ctx);
     duk_push_boolean(ctx, media_enabled);
-    if (duk_pcall_method(ctx, 4)) return 1;
+    duk_push_boolean(ctx, style_enabled);
+    if (duk_pcall_method(ctx, 5)) return 1;
     duk_push_heap_stash(ctx);
     duk_dup(ctx, -2);
     duk_put_prop_string(ctx, -2, "volt");
@@ -507,6 +571,8 @@ int main(int argc, char **argv) {
     css_enabled = argc == 3 && !strcmp(argv[2], "--css-supports-v1");
     const char *media = getenv("VOLT_JS_MEDIA_QUERIES");
     media_enabled = css_enabled && media && !strcmp(media, "1");
+    const char *style = getenv("VOLT_JS_COMPUTED_STYLE");
+    style_enabled = css_enabled && style && !strcmp(style, "1");
     /* No bytes from a document are read until the sandbox is installed. */
     if (isolate() || engine_init(argc > 1 ? argv[1] : "")) return 1;
     if (receive_word(1, 1) != 1) return 1; /* IPC version */

@@ -1152,7 +1152,7 @@ unsafe fn browser_collect_css(load: ptr<BrowserCssLoad>, source: ptr<BrowserCssS
             browser_collect_css(load, &child, body.data as ptr<char>, body.len, rule.media, depth + 1, keep)
     browser_sheet_add_layer(sheet, p + start, length - start, query, layer)
 
-unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTransfer>, policy: BrowserPolicy) -> i64:
+unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTransfer>, policy: BrowserPolicy, scripting: bool) -> i64:
     let visual: ptr<BrowserVisual> = &page.storage.visual
     visual.animation_epoch = 0
     visual.animation_next = 0
@@ -1169,7 +1169,7 @@ unsafe fn browser_collect_visual(page: ptr<BrowserPage>, transfer: ptr<HttpTrans
     if browser_sheet_add(sheet, defaults as ptr<char>, __volt_strlen(defaults), CSS_MEDIA_TRUE) < 0: return -22
     let media_defaults: string = "video {display:block;background:#101827;object-fit:contain} source, track {display:none}"
     if browser_sheet_add(sheet, media_defaults as ptr<char>, __volt_strlen(media_defaults), CSS_MEDIA_TRUE) < 0: return -22
-    if page.storage.js.pid > 0:
+    if scripting:
         let rule: string = "noscript { display:none }"
         browser_sheet_add(sheet, rule as ptr<char>, __volt_strlen(rule), CSS_MEDIA_TRUE)
     sheet.defaults = sheet.counts.rule_count
@@ -1482,7 +1482,10 @@ unsafe fn browser_layout_visual(page: ptr<BrowserPage>, storage: ptr<BrowserPage
         layout.text_bytes = buffer_data(&storage.text)
         layout.text_capacity = total
     let math_view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), layout.viewport_width, height)
-    let context: BrowserVisualLayout = BrowserVisualLayout(layout, visual, styles, generated, page.attributes, overrides, transfer, math_view, false, &storage.visual.scroll_positions, &storage.visual.overflow_clips, false, false)
+    let edges: ptr<Buffer<WebBoxEdges>> = 0 as ptr<Buffer<WebBoxEdges>>
+    storage.visual.cssom_edges.storage.len = 0
+    if page.storage.js.pid > 0: edges = &storage.visual.cssom_edges
+    let context: BrowserVisualLayout = BrowserVisualLayout(layout, visual, styles, generated, page.attributes, overrides, transfer, math_view, false, &storage.visual.scroll_positions, &storage.visual.overflow_clips, edges, false, false)
     let capacity: i64 = max(1024, min(CSS_FRAGMENT_LIMIT, buffer_capacity(&storage.fragments)))
     while true:
         let status: i64 = buffer_reserve(&storage.fragments, capacity)
@@ -1602,6 +1605,9 @@ unsafe fn browser_relayout_at(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, v
         let clips: Buffer<WebOverflowClip> = page.storage.visual.overflow_clips
         page.storage.visual.overflow_clips = scratch.visual.overflow_clips
         scratch.visual.overflow_clips = clips
+        let edges: Buffer<WebBoxEdges> = page.storage.visual.cssom_edges
+        page.storage.visual.cssom_edges = scratch.visual.cssom_edges
+        scratch.visual.cssom_edges = edges
     spare.boxes = buffer_data(&scratch.boxes)
     spare.fragments = buffer_data(&scratch.fragments)
     spare.flow_text = buffer_data(&scratch.text)
@@ -1655,7 +1661,7 @@ unsafe fn browser_js_fetch_script(page: ptr<BrowserPage>, attr: ptr<HtmlAttribut
     if loaded != 0 or not browser_js_valid_text(response.data as ptr<char>, response.len - 1): return 0
     return response.len - 1  # The HTTP loader appends a terminator, not part of the script.
 
-unsafe fn browser_js_prepare(page: ptr<BrowserPage>, doc: ptr<BrowserJsDocument>, navigation: ptr<HttpTransfer>, peer: ptr<BrowserScriptPeer>) -> i64:
+unsafe fn browser_js_prepare(page: ptr<BrowserPage>, doc: ptr<BrowserJsDocument>, navigation: ptr<HttpTransfer>, peer: ptr<BrowserScriptPeer>, view: BrowserViewport, policy: BrowserPolicy, prepared: ptr<bool>) -> i64:
     let deadline: i64 = http_deadline_after(BROWSER_JS_INIT_MS)
     if deadline < 0: return 2
     let time: HttpTransfer = navigation[0]
@@ -1688,7 +1694,73 @@ unsafe fn browser_js_prepare(page: ptr<BrowserPage>, doc: ptr<BrowserJsDocument>
         elif node.first_child >= 0:
             let child: ptr<HtmlNode> = &doc.nodes[node.first_child]
             if browser_js_add_script(&scripts, (doc.source as ptr<char>) + child.text_start, child.text_length) < 0: return 2
-    return browser_js_begin(&page.storage.js, doc, &time, &scripts)
+    let js: ptr<BrowserJs> = &page.storage.js
+    let query: BrowserStyleQuery = BrowserStyleQuery(page, view, &time, policy, false)
+    if scripts.count > 0 and page.visual:
+        js.style_context = (&query) as ptr<char>
+        js.style_read = callback(browser_js_lazy_style)
+    defer browser_js_clear_style_context(js)
+    let status: i64 = browser_js_begin(js, doc, &time, &scripts)
+    prepared[0] = query.prepared
+    return status
+
+struct BrowserStyleQuery:
+    page: ptr<BrowserPage>
+    view: BrowserViewport
+    transfer: ptr<HttpTransfer>
+    policy: BrowserPolicy
+    prepared: bool
+
+unsafe fn browser_js_lazy_style(context: ptr<char>, node: i64, key: i64) -> i64:
+    let query: ptr<BrowserStyleQuery> = context as ptr<BrowserStyleQuery>
+    if not query.prepared:
+        let status: i64 = browser_collect_visual(query.page, query.transfer, query.policy, true)
+        if status < 0: return status
+        status = browser_prepare_visual(query.page, query.view, 0 as ptr<CssTextOverrides>, query.transfer)
+        if status < 0: return status
+        query.prepared = true
+    return browser_js_read_style(query.page as ptr<char>, node, key)
+
+unsafe fn browser_js_clear_style_context(js: ptr<BrowserJs>):
+    js.style_context = 0 as ptr<char>
+
+unsafe fn browser_js_read_style(context: ptr<char>, node: i64, key: i64) -> i64:
+    let page: ptr<BrowserPage> = context as ptr<BrowserPage>
+    if node < 1 or node >= page.node_count: return -22
+    let style: ptr<BrowserStyle> = &buffer_data(&page.storage.visual.styles)[node]
+    if key == 0: return style.color + 1
+    if key == 1: return style.background + 1
+    if key == 2:
+        if style.display == WEB_INLINE:
+            let parent: i64 = page.nodes[node].parent
+            let outer: i64 = buffer_data(&page.storage.visual.styles)[parent].display
+            if web_out_of_flow(style.position) or style.float_side != 0 or outer == WEB_FLEX or outer == WEB_GRID: return WEB_BLOCK
+        return style.display
+    if key == 3: return style.invisible as i64
+    if key == 4: return style.font
+    if key >= 5 and key < 9: return web_border_edge(style, key - 5)
+    if key == 9 or key == 10:
+        let box: ptr<CssLayoutBox> = &page.boxes[node]
+        let edges: ptr<Buffer<WebBoxEdges>> = &page.storage.visual.cssom_edges
+        if buffer_len(edges) != page.node_count: return -22
+        let edge: ptr<WebBoxEdges> = &buffer_data(edges)[node]
+        let length: i64 = style.width
+        if key == 10: length = style.height
+        if box.hidden or not edge.placed:
+            if length == WEB_AUTO: return 0
+            if length == WEB_FIT: return 1
+            if length >= WEB_PERCENT and length < WEB_EM: return 2 + length - WEB_PERCENT
+            if web_math_handle(length): return 1000000
+            return length + 1000001
+        let size: i64 = box.width
+        let insets: i64 = edge.horizontal
+        if key == 10:
+            size = box.height
+            insets = edge.vertical
+        if not style.border_box: size -= insets
+        return max(0, size) + 1000001
+    if key == 11: return style.weight as i64
+    return style.italic as i64
 
 unsafe fn browser_prepare_loaded_document(source_buffer: ptr<ByteBuffer>, url: string, page: ptr<BrowserPage>, view: BrowserViewport, transfer: ptr<HttpTransfer>, csp: ptr<BrowserPolicy>) -> i64:
     let policy: BrowserLoadPolicy = BrowserLoadPolicy(csp, 0 as ptr<BrowserScriptPeer>, false, "")
@@ -1725,6 +1797,7 @@ unsafe fn browser_prepare_document_with_peer(source_buffer: ptr<ByteBuffer>, url
     page.url = (&page.address[0]) as string
     if transfer == (0 as ptr<HttpTransfer>): page.resource_length = browser_fragment_start(url)
     let overrides: ptr<CssTextOverrides> = 0 as ptr<CssTextOverrides>
+    let prepared_visual: bool = false
     let policy: BrowserPolicy = load.csp[0]
     if page.storage != (0 as ptr<BrowserPageStorage>):
         let js: ptr<BrowserJs> = &page.storage.js
@@ -1735,17 +1808,23 @@ unsafe fn browser_prepare_document_with_peer(source_buffer: ptr<ByteBuffer>, url
         if page.scripts_enabled or page.visual: browser_policy_meta(&policy, source, page.nodes, page.attributes, node_count)
         if not load.xhtml and page.scripts_enabled and transfer != (0 as ptr<HttpTransfer>):
             if policy.present: js.notice = BROWSER_JS_POLICY
-            else: js.notice = browser_js_prepare(page, &doc, transfer, load.script_peer)
+            else:
+                let result: i64 = browser_js_prepare(page, &doc, transfer, load.script_peer, view, policy, &prepared_visual)
+                if result < 0: return result
+                js.notice = result
             let remaining: i64 = http_transfer_remaining(transfer)
             if remaining < 0: return remaining
             overrides = js.text
             if scripting and js.pid <= 0:
+                prepared_visual = false
                 node_count = browser_build_tree(page, source, false)
                 if node_count < 1: return node_count
                 page.node_count = node_count
     if page.visual and page.storage != (0 as ptr<BrowserPageStorage>):
-        let collected: i64 = browser_collect_visual(page, transfer, policy)
-        if collected < 0: return collected
+        if not prepared_visual:
+            let collected: i64 = browser_collect_visual(page, transfer, policy, page.storage.js.pid > 0)
+            if collected < 0: return collected
+        elif overrides == (0 as ptr<CssTextOverrides>): return 0
         let prepared: i64 = browser_prepare_visual(page, view, overrides, transfer)
         if prepared == -7 and overrides != (0 as ptr<CssTextOverrides>):
             browser_js_close(&page.storage.js)
