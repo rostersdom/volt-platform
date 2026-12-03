@@ -393,9 +393,13 @@ unsafe fn browser_draw_visual_run(cr: ptr<char>, metrics: ptr<WebMetrics>, page:
             return
         let image: ptr<BrowserImage> = browser_image_at(&page.storage.visual.images, run.node_index)
         if image == (0 as ptr<BrowserImage>): return
-        if run.advance <= 0: return
+        media.x += run.image_edges.left as i64
+        media.y += run.image_edges.top as i64
+        media.w -= (run.image_edges.left as i64) + (run.image_edges.right as i64)
+        media.h -= (run.image_edges.top as i64) + (run.image_edges.bottom as i64)
+        if media.w <= 0 or media.h <= 0 or media.x >= right: return
         cairo_save(cr)
-        cairo_rectangle(cr, run.x as f64, top as f64, min(run.advance, right - run.x) as f64, run.line_height as f64)
+        cairo_rectangle(cr, media.x as f64, media.y as f64, min(media.w, right - media.x) as f64, media.h as f64)
         cairo_clip(cr)
         browser_draw_replaced(cr, BrowserVideoFrame(image.surface, image.width, image.height), media, rect, web_pixels(style.radius, rect.w, math), style.object_fit)
         cairo_restore(cr)

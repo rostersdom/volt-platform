@@ -314,7 +314,7 @@ unsafe fn web_fragment(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: WebTextSty
     let clip_start: i64 = min(0, indent)
     # Line width determines wrapping, not the overflow clip used for paint and hits.
     let clip_width: i64 = max(flow.width, end) - clip_start
-    out.fragments[out.fragment_count] = CssFlowFragment(item.node, out.text_length, length, flow.x + start, flow.y, item.style.color, flow.x + clip_start, flow.y, clip_width, 2147483647, end - start, measure.height, measure.baseline, item.pseudo, item.paint_after)
+    out.fragments[out.fragment_count] = CssFlowFragment(item.node, out.text_length, length, flow.x + start, flow.y, item.style.color, flow.x + clip_start, flow.y, clip_width, 2147483647, end - start, measure.height, measure.baseline, item.pseudo, item.paint_after, CssImageEdges(0 as i16, 0 as i16, 0 as i16, 0 as i16))
     out.text_length += length
     out.fragment_count += 1
     flow.used += measure.width
@@ -395,35 +395,74 @@ unsafe fn web_attr_pixels(doc: ptr<WebLayout>, node: i64, name: string) -> i64:
     if n == 0: return -1
     return size
 
+unsafe fn web_image_aspect(doc: ptr<WebLayout>, node: i64, style: ptr<BrowserStyle>) -> i64:
+    if style.aspect > 0: return style.aspect
+    let width: i64 = web_attr_pixels(doc, node, "width")
+    let height: i64 = web_attr_pixels(doc, node, "height")
+    if width > 0 and height > 0: return max(1, (width * 10000 + height / 2) / height)
+    return 0
+
 unsafe fn web_image(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64, block_height: i64) -> i64:
     let image: ptr<BrowserImage> = browser_image_at(doc.images, node)
     let out: ptr<CssLayoutContext> = doc.output
+    let style: ptr<BrowserStyle> = &doc.styles[node]
+    let inline: bool = block_height < -1
+    let contain_width: bool = (style.containment & (WEB_CONTAIN_SIZE | WEB_CONTAIN_INLINE_SIZE)) != 0
+    let contain_height: bool = (style.containment & WEB_CONTAIN_SIZE) != 0
     if image == (0 as ptr<BrowserImage>):
+        if contain_width: return 0
         let index: i64 = css_find_html_attribute(out.html_source, &out.nodes[node], doc.attrs, "alt")
         if index < 0 or not doc.attrs[index].has_value: return 0
         let alt: ptr<HtmlAttribute> = &doc.attrs[index]
         let length: i64 = html_decode_attribute_range(out.html_source as ptr<char>, doc.source_length, alt, doc.scratch, doc.scratch_capacity)
         if length <= 0: return 0
         return web_node_text(doc, flow, node, doc.scratch, length)
-    let style: ptr<BrowserStyle> = &doc.styles[node]
     let width: i64 = web_pixels(style.width, flow.width, doc.math)
     let height: i64 = web_definite_length(style.height, flow.height_basis, doc.math)
+    let edges: [4]i16
+    let horizontal: i64 = 0
+    let vertical: i64 = 0
+    if inline:
+        for side in 0..4:
+            let inset: i64 = web_pixels(style.padding[side], flow.width, doc.math) + web_border_edge(style, side)
+            edges[side] = inset as i16
+            if side % 2 == 0: vertical += inset
+            else: horizontal += inset
+        if style.border_box:
+            if width >= 0: width = max(0, width - horizontal)
+            if height >= 0: height = max(0, height - vertical)
     if width < 0 and not style.width_set: width = web_attr_pixels(doc, node, "width")
     if height < 0 and not style.height_set: height = web_attr_pixels(doc, node, "height")
+    let ratio: i64 = 0
+    if contain_height: ratio = web_image_aspect(doc, node, style)
+    if contain_width and width < 0:
+        width = style.intrinsic_width
+        if ratio > 0 and height >= 0: width = max(width, min(4096, (height * ratio + 5000) / 10000))
+    if contain_height and height < 0:
+        height = style.intrinsic_height
+        if ratio > 0: height = max(height, min(4096, (width * 10000 + ratio / 2) / ratio))
     if width < 0 and height < 0: width = image.width
     if width < 0: width = max(1, height * image.width / image.height)
     let limit: i64 = web_pixels(style.max_width, flow.width, doc.math)
-    if limit >= 0: width = min(width, limit)
-    width = min(flow.width, width)
-    if block_height >= -1:
+    if limit >= 0:
+        if inline and style.border_box: limit = max(0, limit - horizontal)
+        width = min(width, limit)
+    width = min(max(0, flow.width - horizontal), width)
+    if not inline:
         width = flow.width
         height = block_height
-    if height < 0: height = max(1, width * image.height / image.width)
-    if block_height < -1:
+    if height < 0:
+        if contain_width: height = image.height
+        else: height = max(1, width * image.height / image.width)
+    if inline:
         height = min(4096, height)
         let maximum: i64 = web_definite_length(style.max_height, flow.height_basis, doc.math)
-        if maximum >= 0: height = min(maximum, height)
-    if width <= 0 or height <= 0: return 0
+        if maximum >= 0:
+            if style.border_box: maximum = max(0, maximum - vertical)
+            height = min(maximum, height)
+        width += horizontal
+        height += vertical
+    if width < 0 or height <= 0 or (width == 0 and (not contain_width or not inline)): return 0
     let gap: WebMeasure
     if flow.space and flow.first < out.fragment_count:
         gap = web_measure(doc.metrics, style, " " as ptr<char>, 1)
@@ -434,12 +473,21 @@ unsafe fn web_image(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64, block_he
         let status: i64 = web_fragment(doc, flow, WebTextStyle(node, style, 0, 0), " " as ptr<char>, 1, gap)
         if status < 0: return status
     flow.space = false
-    return web_fragment(doc, flow, WebTextStyle(node, style, 0, 0), 0 as ptr<char>, 0, WebMeasure(width * PANGO_SCALE, height, height))
+    let fragment: i64 = out.fragment_count
+    let status: i64 = web_fragment(doc, flow, WebTextStyle(node, style, 0, 0), 0 as ptr<char>, 0, WebMeasure(width * PANGO_SCALE, height, height))
+    if status == 0 and inline:
+        out.fragments[fragment].image_edges = CssImageEdges(edges[0], edges[1], edges[2], edges[3])
+    return status
 
 unsafe fn web_margin(style: ptr<BrowserStyle>, side: i64, width: i64, math: ptr<WebMathView>) -> i64:
     let value: i64 = web_inset_pixels(style.margin[side], max(0, width), math)
     if value == WEB_MARGIN_AUTO: return 0
     return value
+
+unsafe fn web_size_contained(doc: ptr<WebLayout>, node: i64, flags: i64) -> bool:
+    let style: ptr<BrowserStyle> = &doc.styles[node]
+    if style.display == WEB_TABLE or style.display == WEB_TABLE_CELL: return false
+    return web_containment_applies(doc.output, doc.styles, node, flags)
 
 unsafe fn web_definite_length(value: i64, basis: i64, math: ptr<WebMathView>) -> i64:
     if basis < 0 and web_has_percentage(value): return WEB_AUTO
@@ -580,7 +628,7 @@ unsafe fn web_generated_block(doc: ptr<WebLayout>, flow: ptr<WebFlow>, item: Web
     if height < 0: height = inside.y - y + vertical - pad_top
     if maximum >= 0: height = min(maximum, height)
     height = max(vertical, max(minimum, height))
-    out.fragments[marker] = CssFlowFragment(item.node, byte_start, 0, x, y, 0, x, y, width, height, width, height, 0, item.pseudo, item.paint_after)
+    out.fragments[marker] = CssFlowFragment(item.node, byte_start, 0, x, y, 0, x, y, width, height, width, height, 0, item.pseudo, item.paint_after, CssImageEdges(0 as i16, 0 as i16, 0 as i16, 0 as i16))
     flow.y = y + height + bottom
     flow.margin = web_margin_join(WebMargin(0, 0), bottom)
     flow.first = out.fragment_count
@@ -602,6 +650,7 @@ unsafe fn web_generated_flow(doc: ptr<WebLayout>, flow: ptr<WebFlow>, node: i64,
 unsafe fn web_intrinsic_text(doc: ptr<WebLayout>, node: i64, limit: i64) -> i64:
     let out: ptr<CssLayoutContext> = doc.output
     let style: ptr<BrowserStyle> = &doc.styles[node]
+    if web_size_contained(doc, node, WEB_CONTAIN_SIZE | WEB_CONTAIN_INLINE_SIZE): return min(limit, style.intrinsic_width)
     let token: ptr<HtmlNode> = &out.nodes[node]
     let override: ptr<CssTextOverride> = css_text_override(doc.overrides, node)
     let width: i64 = 0
@@ -675,9 +724,11 @@ unsafe fn web_flex_width(doc: ptr<WebLayout>, child: i64, available: i64, main_a
         if video or html_name_equal(doc.output.html_source, node, "img"):
             if not style.width_set: content = web_attr_pixels(doc, child, "width")
             if content < 0:
-                let image: ptr<BrowserImage> = browser_image_at(doc.images, child)
-                if image != (0 as ptr<BrowserImage>): content = image.width
-                elif video: content = 300
+                if web_size_contained(doc, child, WEB_CONTAIN_SIZE | WEB_CONTAIN_INLINE_SIZE): content = style.intrinsic_width
+                else:
+                    let image: ptr<BrowserImage> = browser_image_at(doc.images, child)
+                    if image != (0 as ptr<BrowserImage>): content = image.width
+                    elif video: content = 300
             if content >= 0 and not main_axis: content = min(content, max(0, available - edge - margin))
         if content < 0: content = web_intrinsic_text(doc, child, max(1, available - edge - margin))
         width = content + edge
@@ -1253,6 +1304,8 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
     let width: i64 = web_pixels(style.width, area.basis, doc.math)
     if width >= 0 and not style.border_box: width += horizontal
     let image_height: i64 = WEB_AUTO
+    let contain_width: bool = web_size_contained(doc, node, WEB_CONTAIN_SIZE | WEB_CONTAIN_INLINE_SIZE)
+    let contain_height: bool = contain_width and (style.containment & WEB_CONTAIN_SIZE) != 0
     if image_tag:
         image_height = web_definite_length(style.height, area.height_basis, doc.math)
         if image_height >= 0 and style.border_box: image_height = max(0, image_height - vertical)
@@ -1263,7 +1316,8 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
             if requested >= 0: width = requested + horizontal
             else:
                 let image: ptr<BrowserImage> = browser_image_at(doc.images, node)
-                if image != (0 as ptr<BrowserImage>):
+                if contain_width: width = style.intrinsic_width + horizontal
+                elif image != (0 as ptr<BrowserImage>):
                     if image_height < 0: width = image.width + horizontal
                     else: width = image_height * image.width / image.height + horizontal
         if width >= 0 and not out_of_flow: width = min(available, width)
@@ -1271,6 +1325,7 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
         if width < 0:
             let requested: i64 = WEB_AUTO
             if not style.width_set: requested = web_attr_pixels(doc, node, "width")
+            if requested < 0 and contain_width: requested = style.intrinsic_width
             if requested < 0:
                 let poster: ptr<BrowserImage> = browser_image_at(doc.images, node)
                 if poster != (0 as ptr<BrowserImage>): requested = poster.width
@@ -1316,6 +1371,21 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
         minimum += vertical
         if maximum >= 0: maximum += vertical
     if area.height >= 0: height = area.height
+    if height < 0 and contain_height:
+        let content: i64 = style.intrinsic_height
+        let ratio: i64 = style.aspect
+        if image_tag: ratio = web_image_aspect(doc, node, style)
+        if ratio > 0:
+            let inline: i64 = width - horizontal
+            if style.border_box: inline = width
+            let preferred: i64 = min(4096, (inline * 10000 + ratio / 2) / ratio)
+            if style.border_box: preferred = max(0, preferred - vertical)
+            content = max(content, preferred)
+        if image_tag and image_height >= 0: content = image_height
+        elif video_tag and not style.height_set:
+            let requested: i64 = web_attr_pixels(doc, node, "height")
+            if requested >= 0: content = requested
+        height = content + vertical
     if height >= 0:
         if maximum >= 0: height = min(maximum, height)
         height = max(vertical, max(minimum, height))
@@ -1338,7 +1408,8 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
             if height < 0:
                 if image_height < 0:
                     image_height = 0
-                    if inside.width > 0: image_height = max(1, inside.width * image.height / image.width)
+                    if contain_width: image_height = image.height
+                    elif inside.width > 0: image_height = max(1, inside.width * image.height / image.width)
                 height = min(4096, image_height) + vertical
                 if maximum >= 0: height = min(maximum, height)
                 height = max(vertical, max(minimum, height))
@@ -1377,6 +1448,9 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
             let poster: ptr<BrowserImage> = browser_image_at(doc.images, node)
             content = max(1, (width - horizontal) / 2)
             if poster != (0 as ptr<BrowserImage>): content = max(1, (width - horizontal) * poster.height / poster.width)
+            if contain_width:
+                content = 150
+                if poster != (0 as ptr<BrowserImage>): content = poster.height
     if height < 0: height = content + vertical
     if maximum >= 0: height = min(maximum, height)
     height = max(vertical, max(height, minimum))
@@ -1390,7 +1464,7 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
         if out.fragment_count >= out.fragment_capacity: return -7
         let w: i64 = width - horizontal
         let h: i64 = height - vertical
-        out.fragments[out.fragment_count] = CssFlowFragment(node, out.text_length, 0, inside.x, inside.y, 0, inside.x, inside.y, w, h, w, h, h, 0, 0)
+        out.fragments[out.fragment_count] = CssFlowFragment(node, out.text_length, 0, inside.x, inside.y, 0, inside.x, inside.y, w, h, w, h, h, 0, 0, CssImageEdges(0 as i16, 0 as i16, 0 as i16, 0 as i16))
         out.fragment_count += 1
     if extent != (0 as ptr<i64>): extent[0] = y - area.y + height + bottom
     return 0

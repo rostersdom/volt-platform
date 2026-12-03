@@ -51,6 +51,12 @@ REFTESTS = (
     ("css-contain/contain-layout-containing-block-fixed-001.html", "css-contain/contain-paint-containing-block-fixed-001-ref.html"),
     ("css-contain/contain-paint-015.html", "reference/pass_if_pass_below.html"),
     ("css-contain/contain-paint-048.html", "css-contain/reference/ref-if-there-is-no-red.xht"),
+    *((f"css-contain/{name}.html", "reference/ref-filled-green-100px-square.xht")
+      for name in ("contain-inline-size-flex", "contain-inline-size-grid", "contain-inline-size-regular-container", "contain-size-borders")),
+    *((f"css-contain/{name}.html", f"css-contain/{name}-ref.html")
+      for name in ("contain-size-block-001", "contain-size-flex-001")),
+    ("css-contain/contain-size-006.html", "css-contain/reference/pass_if_pass_below_clipped.html"),
+    ("css-contain/contain-paint-size-001.html", "css-contain/reference/contain-paint-size-001-ref.html"),
     *((f"css-contain/contain-{name}.html", "css-contain/contain-paint-ignored-cases-no-principal-box-001-ref.html")
       for name in ("layout-ignored-cases-no-principal-box-001", "paint-ignored-cases-no-principal-box-001")),
     ("css-contain/contain-layout-ignored-cases-no-principal-box-003.html", "css-contain/contain-layout-ignored-cases-no-principal-box-003-ref.html"),

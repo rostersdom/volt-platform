@@ -197,6 +197,12 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_opacity_zero_level_groups_paint_above_normal_flow
           --require-test browser_visual.BrowserVisual.test_opacity_nested_offscreen_groups_do_not_abort_a_frame
           --require-test browser_visual.BrowserVisual.test_opacity_clamps_large_signed_values_before_they_paint
+          --require-test browser_visual.BrowserVisual.test_size_containment_sizes_the_box_without_hiding_its_contents
+          --require-test browser_visual.BrowserVisual.test_contain_intrinsic_size_applies_only_on_contained_axes
+          --require-test browser_visual.BrowserVisual.test_size_containment_preserves_definite_axes_and_controls_flex_intrinsics
+          --require-test browser_visual.BrowserVisual.test_size_containment_replaces_natural_image_dimensions
+          --require-test browser_visual.BrowserVisual.test_size_containment_does_not_remove_table_cell_contents
+          --require-test browser_visual.BrowserVisual.test_size_contained_inline_image_keeps_its_edges_and_attribute_ratio
 
       - name: Run native CSS pixel and hit regressions
         run: >

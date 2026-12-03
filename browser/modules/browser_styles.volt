@@ -21,6 +21,7 @@ const WEB_TABLE_ROW_GROUP: i64 = 8
 const WEB_TABLE_HEADER_GROUP: i64 = 9
 const WEB_TABLE_FOOTER_GROUP: i64 = 10
 const WEB_BOXLESS: i64 = 11
+const WEB_TABLE_CELL: i64 = 12
 const WEB_OVERFLOW_HIDDEN: i64 = 2
 const WEB_CONTAIN_SIZE: i64 = 1
 const WEB_CONTAIN_LAYOUT: i64 = 2
@@ -146,6 +147,8 @@ struct BrowserStyle:
     overflow_clip_margin: i64
     overflow_clip_box: i64
     opacity: i64
+    intrinsic_width: i64
+    intrinsic_height: i64
 
 struct WebPseudo:
     style: BrowserStyle
@@ -218,7 +221,7 @@ struct WebDeclarations:
     rollback: ptr<WebRollback>
 
 # Margin/padding sides have separate cascade slots for their shorthand and longhands.
-const WEB_FIELDS: i64 = 104
+const WEB_FIELDS: i64 = 106
 const WEB_WIN_ANIMATION: i64 = WEB_FIELDS
 const WEB_WIN_TRANSITION: i64 = WEB_WIN_ANIMATION + WEB_ANIMATION_FIELDS
 const WEB_WIN_TRANSFORM: i64 = WEB_WIN_TRANSITION + WEB_TRANSITION_FIELDS * 2
@@ -249,6 +252,8 @@ const WEB_CLIP_CONTENT_BOX: i64 = 1
 const WEB_CLIP_BORDER_BOX: i64 = 2
 const WEB_OPACITY_FIELD: i64 = 103
 const WEB_OPAQUE: i64 = 1000000
+const WEB_INTRINSIC_WIDTH: i64 = 104
+const WEB_INTRINSIC_HEIGHT: i64 = 105
 const WEB_BORDER_ALL: i64 = 128
 const WEB_FONT_ALL: i64 = 129
 const WEB_BACKGROUND_ALL: i64 = 130
@@ -274,6 +279,7 @@ const WEB_BORDER_WIDTHS: i64 = 164
 const WEB_BORDER_STYLES: i64 = 165
 const WEB_BORDER_COLORS: i64 = 166
 const WEB_BORDER_SIDE: i64 = 167
+const WEB_INTRINSIC_SIZE: i64 = 171
 const WEB_CONTENT: i64 = 192
 const WEB_CUSTOM_PROPERTY: i64 = -3
 
@@ -568,6 +574,19 @@ unsafe fn web_read_opacity(p: ptr<char>, start: i64, end: i64, math: ptr<Buffer<
     if number >= 1.0: return WEB_OPAQUE
     # Preserve the stacking context even when the alpha is indistinguishable in pixels.
     return clamp((number * (WEB_OPAQUE as f64) + 0.5) as i64, 1, WEB_OPAQUE - 1)
+
+unsafe fn web_intrinsic_size_value(p: ptr<char>, at: ptr<i64>, end: i64, out: ptr<i64>, math: ptr<Buffer<WebMathNode>>) -> bool:
+    let stop: i64 = web_component_scan(p, at[0], end, true)
+    if at[0] >= stop: return false
+    let value: i64 = 0
+    if not css_range_equal(p as string, at[0], stop - at[0], "none"):
+        value = web_length(p, at[0], stop, math)
+        if value < 0 or web_has_percentage(value): return false
+    let next: i64 = css_trivia(p, stop, end)
+    if next < 0: return false
+    at[0] = next
+    out[0] = value
+    return true
 
 fn web_has_percentage(length: i64) -> bool:
     if web_math_handle(length): return web_math_percentage(length)
@@ -1138,6 +1157,9 @@ unsafe fn web_property_field(source: string, decl: ptr<CssDeclaration>) -> i64:
     if css_property_equal(source, decl, "text-indent"): return WEB_INDENT_FIELD
     if css_property_equal(source, decl, "overflow-clip-margin"): return WEB_OVERFLOW_CLIP_MARGIN
     if css_property_equal(source, decl, "opacity"): return WEB_OPACITY_FIELD
+    if css_property_equal(source, decl, "contain-intrinsic-size"): return WEB_INTRINSIC_SIZE
+    if css_property_equal(source, decl, "contain-intrinsic-width") or css_property_equal(source, decl, "contain-intrinsic-inline-size"): return WEB_INTRINSIC_WIDTH
+    if css_property_equal(source, decl, "contain-intrinsic-height") or css_property_equal(source, decl, "contain-intrinsic-block-size"): return WEB_INTRINSIC_HEIGHT
     return -1
 
 unsafe fn web_overflow(source: string, start: i64, end: i64) -> i64:
@@ -1224,6 +1246,13 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
     elif field == WEB_INDENT_FIELD: return web_indent_parse(p, start, end, &value.values[0], math)
     elif field == WEB_OVERFLOW_CLIP_MARGIN: return web_overflow_clip_margin(p, start, end, &value.values[0], math)
     elif field == WEB_OPACITY_FIELD: result = web_read_opacity(p, start, end, math)
+    elif field == WEB_INTRINSIC_SIZE or field == WEB_INTRINSIC_WIDTH or field == WEB_INTRINSIC_HEIGHT:
+        let at: i64 = start
+        if not web_intrinsic_size_value(p, &at, end, &value.values[0], math): return false
+        if field == WEB_INTRINSIC_SIZE:
+            value.values[1] = value.values[0]
+            if at < end and not web_intrinsic_size_value(p, &at, end, &value.values[1], math): return false
+        return at == end
     elif field == WEB_POSITION_FIELD:
         if css_value_equal(source, decl, "static"): result = WEB_POSITION_STATIC
         elif css_value_equal(source, decl, "relative"): result = WEB_POSITION_RELATIVE
@@ -1248,7 +1277,7 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
         elif css_value_equal(source, decl, "grid"): result = WEB_GRID
         elif css_value_equal(source, decl, "table"): result = WEB_TABLE
         elif css_value_equal(source, decl, "table-row"): result = WEB_TABLE_ROW
-        elif css_value_equal(source, decl, "table-cell"): result = WEB_BLOCK
+        elif css_value_equal(source, decl, "table-cell"): result = WEB_TABLE_CELL
         elif css_value_equal(source, decl, "table-row-group"): result = WEB_TABLE_ROW_GROUP
         elif css_value_equal(source, decl, "table-header-group"): result = WEB_TABLE_HEADER_GROUP
         elif css_value_equal(source, decl, "table-footer-group"): result = WEB_TABLE_FOOTER_GROUP
@@ -1484,6 +1513,7 @@ unsafe fn web_choose(state: ptr<WebDeclarations>, value: ptr<WebValue>, rank: i6
     elif value.field == WEB_CLIP_FIELD: web_win_series(state, value, rank, WEB_CLIP_FIELD, 5)
     elif value.field == WEB_INDENT_FIELD: web_win_series(state, value, rank, WEB_INDENT_FIELD, 2)
     elif value.field == WEB_OVERFLOW_CLIP_MARGIN: web_win_series(state, value, rank, WEB_OVERFLOW_CLIP_MARGIN, 2)
+    elif value.field == WEB_INTRINSIC_SIZE: web_win_series(state, value, rank, WEB_INTRINSIC_WIDTH, 2)
     elif value.field == WEB_PADDING_ALL or value.field == WEB_MARGIN_ALL:
         let side: i64 = 0
         let start: i64 = 7
@@ -1568,7 +1598,7 @@ unsafe fn web_replay_values(state: ptr<WebDeclarations>, content: ptr<WebContent
         if history[i].value.deferred or value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER:
             has_rollback = true
             break
-    let rollback: [122]WebRollback  # WEB_WINNERS
+    let rollback: [124]WebRollback  # WEB_WINNERS
     if has_rollback:
         if count > 1: qsort(history as ptr<char>, count as u64, sizeof(WebCascadeValue) as u64, callback(web_candidate_order))
         state.rollback = &rollback[0]
@@ -1815,6 +1845,8 @@ unsafe fn web_computed_field(style: ptr<BrowserStyle>, field: i64) -> i64:
     if field == WEB_OVERFLOW_CLIP_MARGIN: return style.overflow_clip_margin
     if field == WEB_OVERFLOW_CLIP_MARGIN + 1: return style.overflow_clip_box
     if field == WEB_OPACITY_FIELD: return style.opacity
+    if field == WEB_INTRINSIC_WIDTH: return style.intrinsic_width
+    if field == WEB_INTRINSIC_HEIGHT: return style.intrinsic_height
     if field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: return style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST]
     return style.inset[field - WEB_TOP_FIELD]
 
@@ -1908,6 +1940,8 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
             elif field == WEB_OVERFLOW_CLIP_MARGIN: style.overflow_clip_margin = web_bind_offset(v, math, style.font, root[0])
             elif field == WEB_OVERFLOW_CLIP_MARGIN + 1: style.overflow_clip_box = v
             elif field == WEB_OPACITY_FIELD: style.opacity = v
+            elif field == WEB_INTRINSIC_WIDTH: style.intrinsic_width = web_bind_length(v, math, style.font, root[0])
+            elif field == WEB_INTRINSIC_HEIGHT: style.intrinsic_height = web_bind_length(v, math, style.font, root[0])
             elif field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST] = web_bind_length(v, math, style.font, root[0])
             elif field >= WEB_TOP_FIELD and field < WEB_TOP_FIELD + 4:
                 # Unlike nonnegative sizes, inset math is allowed to evaluate below zero.
@@ -1952,7 +1986,7 @@ unsafe fn web_index_siblings(layout: ptr<CssLayoutContext>, order: ptr<CssSiblin
 
 unsafe fn web_finish_generated(state: ptr<WebDeclarations>, input: ptr<WebContentValue>, content: ptr<CssDeclaration>, style: ptr<BrowserStyle>, generated: ptr<WebGenerated>, attrs: ptr<HtmlAttribute>, html_size: i64, slot: i64) -> i64:
     # Keep the existing block fallback for generated table groups until table fixup is implemented.
-    if style.display != WEB_INLINE and style.display != WEB_BLOCK and style.display != WEB_FLOW_ROOT and style.display != WEB_BOXLESS and not web_table_group(style.display): return 0
+    if style.display != WEB_INLINE and style.display != WEB_BLOCK and style.display != WEB_FLOW_ROOT and style.display != WEB_BOXLESS and style.display != WEB_TABLE_CELL and not web_table_group(style.display): return 0
     let entries: i64 = buffer_len(&generated.entries)
     if entries >= WEB_GENERATED_BOX_LIMIT: return 0
     let raw: ptr<char> = input.source as ptr<char>
@@ -2135,7 +2169,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
             web_var_begin(&vars, i)
             pending.storage.len = 0
             candidates.storage.len = 0
-            let winners: [122]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
+            let winners: [124]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
             let inline: [4097]char
             let inline_length: i64 = 0
             if not sheet.block_inline:
@@ -2203,7 +2237,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
                 style.display = 0
             if style.display != 0 and style.display != WEB_BOXLESS and style.clipped and web_out_of_flow(style.position): style.clip_owner = i
             # Generated flex, grid and table items need their own item algorithms.
-            if count > 0 and buffer_len(&generated.entries) < WEB_GENERATED_BOX_LIMIT and (style.display == WEB_INLINE or style.display == WEB_BLOCK or style.display == WEB_FLOW_ROOT or style.display == WEB_BOXLESS) and web_generated_origin(layout.html_source, &layout.nodes[i]):
+            if count > 0 and buffer_len(&generated.entries) < WEB_GENERATED_BOX_LIMIT and (style.display == WEB_INLINE or style.display == WEB_BLOCK or style.display == WEB_FLOW_ROOT or style.display == WEB_BOXLESS or style.display == WEB_TABLE_CELL) and web_generated_origin(layout.html_source, &layout.nodes[i]):
                 let generated_status: i64 = web_cascade_generated(sheet, &handled, &hit[0], count, parsed, &style, generated, attributes, html_size, height, &root)
                 if generated_status < 0: return generated_status
         styles[i] = style

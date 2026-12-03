@@ -90,6 +90,12 @@ struct CssLayoutBox:
     height: i64
     hidden: bool
 
+struct CssImageEdges:
+    top: i16
+    right: i16
+    bottom: i16
+    left: i16
+
 struct CssFlowFragment:
     node_index: i64
     byte_start: i64
@@ -106,6 +112,7 @@ struct CssFlowFragment:
     baseline: i64
     pseudo: i64
     paint_after: i64
+    image_edges: CssImageEdges  # Insets of an inline image's content in its border-box fragment.
 
 # Generated text belongs to its originating element even when it paints after descendants.
 unsafe fn css_fragment_paint_node(fragment: ptr<CssFlowFragment>) -> i64:
@@ -1368,6 +1375,7 @@ unsafe fn css_emit_word(context: ptr<CssLayoutContext>, cursor: ptr<CssFlowCurso
         context.fragments[context.fragment_count].advance = 0
         context.fragments[context.fragment_count].line_height = 0
         context.fragments[context.fragment_count].baseline = 0
+        context.fragments[context.fragment_count].image_edges = CssImageEdges(0 as i16, 0 as i16, 0 as i16, 0 as i16)
         context.text_length += 1
         context.fragment_count += 1
         cursor.x += 6
@@ -1390,6 +1398,7 @@ unsafe fn css_emit_word(context: ptr<CssLayoutContext>, cursor: ptr<CssFlowCurso
     context.fragments[context.fragment_count].advance = 0
     context.fragments[context.fragment_count].line_height = 0
     context.fragments[context.fragment_count].baseline = 0
+    context.fragments[context.fragment_count].image_edges = CssImageEdges(0 as i16, 0 as i16, 0 as i16, 0 as i16)
     context.text_length += length
     context.fragment_count += 1
     # shortcut: clip words wider than the viewport until character-level wrapping is implemented.

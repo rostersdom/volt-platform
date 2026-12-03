@@ -293,6 +293,70 @@ body{margin:0} img{display:contents;width:20px;height:20px}div{width:20px;height
 </style><img src="ink.png" alt="not rendered"><div></div>''')
         self.assertEqual([image.rgb(x, 5) for x in (5, 21)], [0x227755, 0xEEEEEE])
 
+    def test_size_containment_sizes_the_box_without_hiding_its_contents(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+main{width:80px;contain:size;border:3px solid #227755;min-height:12px}
+div{height:80px;width:25px;background:#225577}footer{width:80px;height:20px;background:#775599}
+</style><main><div></div></main><footer></footer>''')
+        points = ((1, 10), (80, 17), (70, 18), (4, 45), (70, 45))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0x227755, 0x227755, 0x775599, 0x225577, 0xFFFFFF])
+
+    def test_contain_intrinsic_size_applies_only_on_contained_axes(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{width:fit-content;border:2px solid #227755;contain:inline-size;contain-intrinsic-size:30px 50px}
+section div{width:80px;height:20px;background:#225577}
+.both{contain:size;margin-top:10px;contain-intrinsic-inline-size:40px;contain-intrinsic-block-size:35px}
+</style><section><div></div></section><section class="both"><div></div></section>''')
+        points = ((32, 22), (34, 22), (42, 71), (44, 71), (12, 72), (12, 73))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0x227755, 0xFFFFFF, 0x227755, 0xFFFFFF, 0x227755, 0xFFFFFF])
+
+    def test_size_containment_preserves_definite_axes_and_controls_flex_intrinsics(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+main{display:flex;width:100px;height:25px}
+section{contain:size;contain-intrinsic-size:20px 40px;flex:none;background:#eeeeee}
+section span{color:transparent}aside{width:20px;height:25px;background:#227755}
+div{contain:size;contain-intrinsic-size:5px 50px;width:30px;height:10px;background:#225577}
+</style><main><section><span>Long text</span></section><aside></aside></main><div></div>''')
+        points = ((19, 15), (20, 15), (39, 15), (40, 15), (29, 34), (29, 35))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0xEEEEEE, 0x227755, 0x227755, 0xFFFFFF, 0x225577, 0xFFFFFF])
+
+    def test_size_containment_replaces_natural_image_dimensions(self):
+        (self.site / "ink.png").write_bytes(square_png())
+        image = self.render('''<!doctype html><style>body{margin:0}
+img{display:block;contain:size;contain-intrinsic-size:12px 8px;border:2px solid red}
+.fixed{width:20px;height:10px}
+</style><img src="ink.png"><img class="fixed" src="ink.png">''')
+        points = ((13, 9), (14, 9), (16, 9), (21, 21), (22, 21), (24, 21), (5, 26))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0x0898B0, 0xFF0000, 0xFFFFFF, 0x0898B0, 0xFF0000, 0xFFFFFF, 0xFFFFFF])
+        inline = self.render('''<!doctype html><style>body{margin:0}
+img{contain:inline-size;height:20px}footer{width:20px;height:8px;background:#227755}
+</style><div><img src="ink.png"></div><footer></footer>''')
+        self.assertEqual([inline.rgb(5, y) for y in (19, 20, 27, 28)],
+                         [0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF])
+
+    def test_size_containment_does_not_remove_table_cell_contents(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{display:table-cell;overflow:hidden;contain:size;contain-intrinsic-size:1px}
+div{width:20px;height:20px;background:#227755}
+</style><section><div></div></section>''')
+        self.assertEqual(image.rgb(10, 10), 0x227755)
+
+    def test_size_contained_inline_image_keeps_its_edges_and_attribute_ratio(self):
+        (self.site / "ink.png").write_bytes(square_png())
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{width:100px}img{contain:size}
+.padded{padding:10%;border:2px solid red;background:#227755}
+.ratio{width:40px;height:auto}footer{width:50px;height:5px;background:#225577}
+</style><section><img class="padded" src="ink.png"></section>
+<div><img class="ratio" src="ink.png" width="10" height="5"></div><footer></footer>''')
+        points = ((1, 1), (10, 10), (24, 10), (39, 43), (40, 43), (45, 44), (45, 49))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0xFF0000, 0x227755, 0xFFFFFF, 0x0898B0, 0xFFFFFF, 0x225577, 0xFFFFFF])
+
     def test_containment_establishes_positioning_and_paint_boundaries(self):
         image = self.render('''<!doctype html><style>body{margin:0}
 section{width:30px;height:30px;margin-left:40px;contain:layout;background:#eeeeee}
