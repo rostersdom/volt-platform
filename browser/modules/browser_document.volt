@@ -466,11 +466,9 @@ unsafe fn browser_draw_clips(cr: ptr<char>, page: ptr<BrowserPage>, styles: ptr<
         owner = styles[page.nodes[owner].parent].clip_owner
     while overflow > 0:
         let box: BrowserRect = browser_project_box(page, overflow, positions, scroll_y)
-        let style: ptr<BrowserStyle> = &styles[overflow]
-        let clip: BrowserRect = web_overflow_rect(style, box)
+        let clip: BrowserRect = web_overflow_rect(&clips[overflow], box.x, box.y)
         let axes: i64 = clips[overflow].axes
-        let radius: i64 = 0
-        if axes == 3: radius = web_overflow_radius(style, box, clip, math)
+        let radius: i64 = clips[overflow].radius
         let transform: ptr<WebTransform> = 0 as ptr<WebTransform>
         if transforms != (0 as ptr<WebTransform>): transform = &transforms[overflow]
         if not browser_draw_clip(cr, clip, axes, radius, transform): return false

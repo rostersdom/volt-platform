@@ -110,6 +110,9 @@ struct WebGridOverflow:
 struct WebOverflowClip:
     parent: i64
     axes: i64  # 1 for x, 2 for y.
+    relative: BrowserRect
+    radius: i64
+    basis: i64
 
 struct WebBoxEdges:
     horizontal: i64
@@ -139,6 +142,7 @@ struct WebLayout:
     positions: ptr<WebPositionLayout>
     grid_overflow: ptr<Buffer<WebGridOverflow>>
     cssom_edges: ptr<WebBoxEdges>
+    overflow_clips: ptr<WebOverflowClip>
 
 struct WebMargin:
     positive: i64
@@ -1354,6 +1358,7 @@ unsafe fn web_block(doc: ptr<WebLayout>, node: i64, area: WebBlock, depth: i64, 
     out.boxes[node] = CssLayoutBox(x, y, width, height, false)
     if not doc.measuring and doc.cssom_edges != (0 as ptr<WebBoxEdges>):
         doc.cssom_edges[node] = WebBoxEdges(horizontal, vertical, true)
+    if not doc.measuring and doc.overflow_clips != (0 as ptr<WebOverflowClip>): doc.overflow_clips[node].basis = area.basis
     if not doc.measuring and style.display == WEB_GRID and inside.y > y + height:
         if buffer_push(doc.grid_overflow, WebGridOverflow(node, inside.y - y)) < 0: return -12
     if video_tag and width > horizontal and height > vertical:
@@ -1472,17 +1477,45 @@ unsafe fn web_clip_rect(style: ptr<BrowserStyle>, box: BrowserRect, math: ptr<We
     if left == WEB_INSET_AUTO: left = 0
     return BrowserRect(box.x + left, box.y + top, max(0, right - left), max(0, bottom - top))
 
-unsafe fn web_overflow_rect(style: ptr<BrowserStyle>, box: BrowserRect) -> BrowserRect:
-    let left: i64 = web_border_edge(style, 3)
-    let top: i64 = web_border_edge(style, 0)
-    return BrowserRect(box.x + left, box.y + top, max(0, box.w - left - web_border_edge(style, 1)), max(0, box.h - top - web_border_edge(style, 2)))
+unsafe fn web_overflow_rect(clip: ptr<WebOverflowClip>, x: i64, y: i64) -> BrowserRect:
+    let rect: BrowserRect = clip.relative
+    rect.x += x
+    rect.y += y
+    return rect
 
-unsafe fn web_overflow_radius(style: ptr<BrowserStyle>, box: BrowserRect, clip: BrowserRect, math: ptr<WebMathView>) -> i64:
-    if style.radius == 0: return 0
-    let largest: i64 = 0
-    for side in 0..4: largest = max(largest, web_border_edge(style, side))
-    # shortcut: use the painter's single inner radius until asymmetric corners are available.
-    return min(min(clip.w, clip.h) / 2, max(0, web_pixels(style.radius, box.w, math) - largest))
+unsafe fn web_overflow_geometry(doc: ptr<WebLayout>, node: i64, clip: ptr<WebOverflowClip>):
+    let box: ptr<CssLayoutBox> = &doc.output.boxes[node]
+    let style: ptr<BrowserStyle> = &doc.styles[node]
+    let edges: [4]i64
+    let scroller: bool = style.display != WEB_TABLE and (style.overflow[0] >= WEB_OVERFLOW_HIDDEN or style.overflow[1] >= WEB_OVERFLOW_HIDDEN)
+    if style.display == WEB_TABLE: scroller = style.overflow[0] == WEB_OVERFLOW_HIDDEN or style.overflow[1] == WEB_OVERFLOW_HIDDEN
+    let margin: i64 = web_inset_pixels(style.overflow_clip_margin, 0, doc.math)
+    let origin: i64 = style.overflow_clip_box
+    if scroller and origin == WEB_CLIP_BORDER_BOX:
+        origin = 0
+        margin = 0
+    let inset: i64 = 0
+    for side in 0..4:
+        let limit: i64 = web_border_edge(style, side)
+        edges[side] = limit
+        if origin == WEB_CLIP_BORDER_BOX: edges[side] = 0
+        elif origin == WEB_CLIP_CONTENT_BOX: edges[side] += web_pixels(style.padding[side], clip.basis, doc.math)
+        edges[side] -= margin
+        if scroller: edges[side] = max(limit, edges[side])
+        if side == 0: inset = edges[side]
+        else: inset = max(inset, edges[side])
+    let rect: BrowserRect = BrowserRect(edges[3], edges[0], max(0, box.width - edges[3] - edges[1]), max(0, box.height - edges[0] - edges[2]))
+    clip.relative = rect
+    clip.radius = 0
+    if clip.axes != 3 or style.radius == 0: return
+    # shortcut: a single inner radius until asymmetric and elliptical corners are supported.
+    let radius: i64 = min(min(box.width, box.height) / 2, web_pixels(style.radius, box.width, doc.math))
+    if radius == 0: return
+    let spread: i64 = 0 - inset
+    if spread > radius:
+        let ratio: f64 = 1.0 - (radius as f64) / (spread as f64)
+        spread = web_snap_pixels((spread as f64) * (1.0 - ratio * ratio * ratio))
+    clip.radius = min(min(rect.w, rect.h) / 2, max(0, radius + spread))
 
 unsafe fn web_overflow_owner(clips: ptr<WebOverflowClip>, node: i64, content: bool) -> i64:
     if clips == (0 as ptr<WebOverflowClip>): return 0
@@ -1511,23 +1544,17 @@ unsafe fn web_overflow_axes(doc: ptr<WebLayout>, node: i64) -> i64:
     if x >= WEB_OVERFLOW_HIDDEN or y >= WEB_OVERFLOW_HIDDEN: return 3
     return (x != 0) as i64 + 2 * ((y != 0) as i64)
 
-unsafe fn web_build_overflow_clips(doc: ptr<WebLayout>, clips: ptr<Buffer<WebOverflowClip>>) -> i64:
+unsafe fn web_build_overflow_clips(doc: ptr<WebLayout>):
     let out: ptr<CssLayoutContext> = doc.output
-    clips.storage.len = 0
-    for i in 1..out.node_count:
-        if web_overflow_axes(doc, i) == 0: continue
-        if buffer_reserve(clips, out.node_count) < 0: return -12
-        clips.storage.len = out.node_count * sizeof(WebOverflowClip)
-        break
-    if buffer_len(clips) == 0: return 0
-    let links: ptr<WebOverflowClip> = buffer_data(clips)
-    links[0] = WebOverflowClip(0, 0)
+    let links: ptr<WebOverflowClip> = doc.overflow_clips
+    if links == (0 as ptr<WebOverflowClip>): return
     for i in 1..out.node_count:
         let parent: i64 = out.nodes[i].parent
         # Out-of-flow boxes escape overflow between them and their containing block.
         if web_out_of_flow(doc.styles[i].position): parent = web_position_container(doc, i, true)
-        links[i] = WebOverflowClip(web_overflow_owner(links, parent, true), web_overflow_axes(doc, i))
-    return 0
+        links[i].parent = web_overflow_owner(links, parent, true)
+        links[i].axes = web_overflow_axes(doc, i)
+        if links[i].axes > 0: web_overflow_geometry(doc, i, &links[i])
 
 unsafe fn web_intersect_clip(bounds: ptr<BrowserRect>, clip: BrowserRect, axes: i64) -> bool:
     if (axes & 1) != 0:
@@ -1550,7 +1577,7 @@ unsafe fn web_clip_overflow(doc: ptr<WebLayout>, clips: ptr<WebOverflowClip>, no
     owner = web_overflow_owner(clips, node, content)
     while owner > 0:
         let box: ptr<CssLayoutBox> = &doc.output.boxes[owner]
-        let clip: BrowserRect = web_overflow_rect(&doc.styles[owner], BrowserRect(box.x, box.y, box.width, box.height))
+        let clip: BrowserRect = web_overflow_rect(&clips[owner], box.x, box.y)
         if not web_intersect_clip(&bounds, clip, clips[owner].axes): return 0
         owner = clips[owner].parent
     return bounds.y + bounds.h
@@ -1828,7 +1855,19 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
         ctx.cssom_edges.storage.len = out.node_count * sizeof(WebBoxEdges)
         edges = buffer_data(ctx.cssom_edges)
         for node in 0..out.node_count: edges[node].placed = false
-    let doc: WebLayout = WebLayout(out, ctx.styles, ctx.generated, &ctx.visual.images, ctx.attrs, &metrics, scratch.data as ptr<char>, largest + 1, __volt_strlen(out.html_source), ctx.overrides, ctx.transfer, 1, &flex_items, &flex_lines, &flex_measures, &measure_boxes, -1, false, &ctx.math, positions, &grid_overflow, edges)
+    let clips: ptr<WebOverflowClip> = 0 as ptr<WebOverflowClip>
+    let doc: WebLayout = WebLayout(out, ctx.styles, ctx.generated, &ctx.visual.images, ctx.attrs, &metrics, scratch.data as ptr<char>, largest + 1, __volt_strlen(out.html_source), ctx.overrides, ctx.transfer, 1, &flex_items, &flex_lines, &flex_measures, &measure_boxes, -1, false, &ctx.math, positions, &grid_overflow, edges, clips)
+    ctx.overflow_clips.storage.len = 0
+    for node in 1..out.node_count:
+        if web_overflow_axes(&doc, node) == 0: continue
+        if buffer_reserve(ctx.overflow_clips, out.node_count) < 0: return -12
+        ctx.overflow_clips.storage.len = out.node_count * sizeof(WebOverflowClip)
+        clips = buffer_data(ctx.overflow_clips)
+        clips[0].parent = 0
+        clips[0].axes = 0
+        for node in 1..out.node_count: clips[node].basis = out.viewport_width
+        doc.overflow_clips = clips
+        break
     out.fragment_count = 0
     out.text_length = 0
     let flow: WebFlow = WebFlow(0, 0, out.viewport_width, 0, 0, 0, 0, WebMargin(0, 0), 0, false, WEB_AUTO, false, 0, 0, 0, false, false)
@@ -1838,10 +1877,7 @@ unsafe fn browser_visual_flow(ctx: ptr<BrowserVisualLayout>) -> i64:
     if positions != (0 as ptr<WebPositionLayout>):
         status = web_position_boxes(&doc)
         if status < 0: return status
-    status = web_build_overflow_clips(&doc, ctx.overflow_clips)
-    if status < 0: return status
-    let clips: ptr<WebOverflowClip> = 0 as ptr<WebOverflowClip>
-    if buffer_len(ctx.overflow_clips) > 0: clips = buffer_data(ctx.overflow_clips)
+    web_build_overflow_clips(&doc)
     let scrolls: ptr<WebScrollPosition> = 0 as ptr<WebScrollPosition>
     ctx.scroll_positions.storage.len = 0
     if scroll_positioned:

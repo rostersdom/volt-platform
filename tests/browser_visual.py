@@ -191,6 +191,32 @@ section div{width:40px;height:50px;background:#227755}
         self.assertEqual([image.rgb(x, y) for x, y in points],
                          [0xFFFFFF, 0x227755, 0xFFFFFF, 0x227755, 0x227755])
 
+    def test_overflow_clip_margin_uses_the_selected_box_and_signed_offset(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{position:absolute;left:20px;width:30px;height:20px;padding:5px;border:2px solid red;overflow:clip}
+div{position:absolute;top:-20px;left:-20px;width:90px;height:80px;background:#227755}
+.border{top:20px;overflow-clip-margin:3px border-box}
+.content{top:80px;overflow-clip-margin:content-box 1px}
+.inset{top:140px;overflow:hidden;overflow-clip-margin:padding-box -3px}
+.clamped{top:200px;overflow:auto;overflow-clip-margin:border-box 8px}
+</style><section class="border"><div></div></section><section class="content"><div></div></section>
+<section class="inset"><div></div></section><section class="clamped"><div></div></section>''')
+        points = ((16, 30), (17, 30), (66, 30), (67, 30), (25, 90), (26, 90), (57, 90), (58, 90),
+                  (24, 150), (25, 150), (21, 210), (22, 210))
+        self.assertEqual([image.rgb(x, y) for x, y in points],
+                         [0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF, 0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF,
+                          0xFFFFFF, 0x227755, 0xFF0000, 0x227755])
+
+    def test_overflow_clip_margin_resolves_padding_in_its_containing_block(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+main{width:100px;margin-left:20px}
+section{position:relative;width:40px;height:20px;padding:10%;border:2px solid red;
+        overflow:clip;overflow-clip-margin:content-box calc(1px + 1px);overflow-clip-margin:10%}
+div{position:absolute;inset:-50px;background:#227755}
+</style><main><section><div></div></section></main>''')
+        self.assertEqual([image.rgb(x, 15) for x in (29, 30, 73, 74)],
+                         [0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF])
+
     def test_containment_establishes_positioning_and_paint_boundaries(self):
         image = self.render('''<!doctype html><style>body{margin:0}
 section{width:30px;height:30px;margin-left:40px;contain:layout;background:#eeeeee}

@@ -189,6 +189,13 @@ unsafe fn visual_check(path: string) -> i64:
     if browser_hit_test(&page, 0, 30, 10, &target[0]) <= 0 or (&target[0]) as string != "#vertical": panic("visible line overflow was not clickable")
     if browser_hit_test(&page, 0, 69, 40, &target[0]) <= 0 or (&target[0]) as string != "#horizontal": panic("text in the padding box was not clickable")
     if browser_hit_test(&page, 0, 70, 40, &target[0]) > 0: panic("clipped text outside the padding box was clickable")
+    let clip_margin: string = "<style>body{margin:0}main{position:absolute;top:450px;left:30px;width:40px;height:30px;padding:5px;border:2px solid red;contain:paint;overflow-clip-margin:border-box 6px;transform:translateX(10px)}a{position:absolute;left:-10px;top:-10px;width:120px;height:600px}</style><main><a href='#outset'></a></main>"
+    data.len = 0
+    if http_append_text(&data, clip_margin) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "overflow-clip-margin.html", &page, 640) != 0: panic("clip margin layout failed")
+    if page.document_height != 500: panic("clip margin did not bound scroll overflow")
+    if browser_hit_test(&page, 50, 34, 410, &target[0]) <= 0 or (&target[0]) as string != "#outset": panic("paint containment did not honor its clip outset")
+    if browser_hit_test(&page, 50, 33, 410, &target[0]) > 0: panic("paint containment leaked a hit outside its clip outset")
     let rounded: string = "<style>body{margin:0}div{width:40px;height:40px;overflow:clip;border-radius:20px;transform:translateX(10px)}a{display:block;width:40px;height:60px}</style><div><a href='#curve'></a></div>"
     data.len = 0
     if http_append_text(&data, rounded) < 0 or bytes_push(&data, 0 as u8) < 0: return 1

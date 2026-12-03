@@ -186,6 +186,8 @@ jobs:
           --require-test browser_visual.BrowserVisual.test_layout_containment_isolates_child_z_index
           --require-test browser_visual.BrowserVisual.test_paint_containment_does_not_turn_ordinary_inlines_into_containers
           --require-test browser_visual.BrowserVisual.test_table_row_group_display_values_do_not_create_containment_clips
+          --require-test browser_visual.BrowserVisual.test_overflow_clip_margin_uses_the_selected_box_and_signed_offset
+          --require-test browser_visual.BrowserVisual.test_overflow_clip_margin_resolves_padding_in_its_containing_block
 
       - name: Run native CSS pixel and hit regressions
         run: >

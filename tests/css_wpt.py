@@ -51,6 +51,10 @@ REFTESTS = (
     *((f"css-overflow/clip-{n:03d}.html", f"css-overflow/clip-{n:03d}-ref.html") for n in (3, 4, 5)),
     *((f"css-overflow/clip-{n:03d}.html", "reference/ref-filled-green-100px-square-only.html") for n in (6, 7)),
     ("css-overflow/clip-008.html", "reference/ref-filled-green-100px-square.xht"),
+    *((f"css-overflow/overflow-clip-margin-{n}.html", f"css-overflow/overflow-clip-margin-{n}-ref.html")
+      for n in ("001", "004", "011", "visual-box", "visual-box-and-value")),
+    *((f"css-overflow/overflow-clip-margin-{n:03d}.html", "reference/ref-filled-green-100px-square-only.html")
+      for n in (13, 14, 15, 18)),
     ("css-cascade/import-conditional-002.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
     ("css-cascade/import-conditional-001.html", "css-cascade/reference/ref-filled-green-100px-square.xht"),
     *((f"css-cascade/revert-layer-{n:03d}.html", "css-cascade/reference/ref-filled-green-100px-square.xht")

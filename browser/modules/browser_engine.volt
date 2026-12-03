@@ -302,15 +302,14 @@ unsafe fn browser_clip_hit(page: ptr<BrowserPage>, styles: ptr<BrowserStyle>, ow
         owner = styles[page.nodes[owner].parent].clip_owner
     while overflow > 0:
         let box: BrowserRect = browser_project_box(page, overflow, positions, scroll_y)
-        let style: ptr<BrowserStyle> = &styles[overflow]
-        let clip: BrowserRect = web_overflow_rect(style, box)
+        let clip: BrowserRect = web_overflow_rect(&clips[overflow], box.x, box.y)
         let point: WebPoint
         if not browser_transform_hit(transforms, overflow, x, y, &point): return false
         let axes: i64 = clips[overflow].axes
         if (axes & 1) != 0 and not browser_visual_axis(point.x, clip.x, clip.w): return false
         if (axes & 2) != 0 and not browser_visual_axis(point.y, clip.y, clip.h): return false
-        if axes == 3 and style.radius != 0:
-            let radius: f64 = web_overflow_radius(style, box, clip, math) as f64
+        if clips[overflow].radius > 0:
+            let radius: f64 = clips[overflow].radius as f64
             let dx: f64 = point.x - clamp(point.x, (clip.x as f64) + radius, ((clip.x + clip.w) as f64) - radius)
             let dy: f64 = point.y - clamp(point.y, (clip.y as f64) + radius, ((clip.y + clip.h) as f64) - radius)
             if dx * dx + dy * dy > radius * radius: return false
