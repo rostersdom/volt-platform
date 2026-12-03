@@ -41,6 +41,11 @@ REFTESTS = (
       for n, suffix in ((1, "full"), (2, "full"), (3, "vertical-stripe"), (4, "horizontal-stripe"))),
     ("css-masking/clip/clip-no-stacking-context.html", "css-masking/clip/clip-no-stacking-context-ref.html"),
     ("css-masking/clip/clip-rect-auto-001.html", "css-masking/clip/reference/clip-overflow-hidden-ref.html"),
+    *((f"css-color/t32-opacity-{name}.xht", f"css-color/t32-opacity-{reference}-ref.html") for name, reference in (
+        ("basic-0.0-a", "basic-0.0-a"), ("clamping-0.0-b", "basic-0.0-a"),
+        ("offscreen-b", "offscreen-b"), ("offscreen-with-alpha-c", "offscreen-with-alpha-c"),
+        ("zorder-c", "zorder-c"),
+    )),
     *((f"css-contain/{name}.html", "reference/ref-filled-green-100px-square.xht")
       for name in ("contain-layout-006", "contain-layout-007", "contain-paint-009")),
     ("css-contain/contain-layout-containing-block-fixed-001.html", "css-contain/contain-paint-containing-block-fixed-001-ref.html"),

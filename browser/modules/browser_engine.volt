@@ -346,6 +346,7 @@ unsafe fn browser_find_hit_with_run(page: ptr<BrowserPage>, scroll_y: i64, x: i6
     while true:
         let entry: i64 = web_paint_next(&cursor)
         if entry == 0: break
+        if entry < WEB_PAINT_GROUP_END: continue
         let node: i64 = entry
         if entry > 0:
             if page.boxes[node].hidden or page.nodes[node].kind != HTML_ELEMENT or browser_style_hidden(page, node, 0): continue

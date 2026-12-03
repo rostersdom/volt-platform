@@ -408,7 +408,7 @@ unsafe fn browser_js_css_probe(js: ptr<BrowserJs>, data: ptr<char>, size: i64) -
         if size != 24 or js.style_context == (0 as ptr<char>): return -22
         let slot: i64 = (data as ptr<i64>)[1]
         let key: i64 = (data as ptr<i64>)[2]
-        if slot < 0 or slot >= js.target_count or key < 0 or key > 12: return -22
+        if slot < 0 or slot >= js.target_count or key < 0 or key > 13: return -22
         let read_style: fnptr<(ptr<char>, i64, i64) -> i64> = js.style_read
         return read_style(js.style_context, js.targets[slot], key)
     if property < -2 or (property != -2 and (length == 0 or property >= length)) or not browser_js_valid_text(data + 8, length): return -22

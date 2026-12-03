@@ -216,6 +216,55 @@ div{position:absolute;inset:-50px;background:#227755}
 </style><main><section><div></div></section></main>''')
         self.assertEqual([image.rgb(x, 15) for x in (29, 30, 73, 74)],
                          [0xFFFFFF, 0x227755, 0x227755, 0xFFFFFF])
+
+    def test_opacity_composites_overlapping_children_as_one_group(self):
+        image = self.render('''<!doctype html><style>body{margin:0}
+section{position:relative;width:80px;height:40px;opacity:calc(1 / 2)}
+div{position:absolute;top:0;left:0;width:40px;height:40px;background:red}
+.front{left:20px;background:blue}.nested{left:60px;opacity:50%}
+</style><section><div></div><div class="front"></div><div class="nested"></div></section>''')
+        self.assertEqual([image.rgb(x, 10) for x in (5, 25, 55, 65, 101)],
+                         [0xFF7F7F, 0x7F7FFF, 0x7F7FFF, 0xFFBFBF, 0xFFFFFF])
+
+    def test_root_opacity_blends_the_canvas_background(self):
+        image = self.render('''<!doctype html><style>html{background:#bbbbbb;opacity:50%}body{margin:0}
+div{width:20px;height:20px;background:black}</style><html><body><div></div></body></html>''')
+        self.assertEqual(image.rgb(9, 9), 0x7F7F7F)
+        self.assertIn(image.rgb(20, 20), (0xDDDDDD, 0xDEDEDE))
+
+    def test_opacity_keeps_descendant_z_index_in_its_own_group(self):
+        page = '''<!doctype html><style>body{margin:0}
+section{position:relative;width:40px;height:40px;opacity:ALPHA}
+div,aside{position:absolute;inset:0;width:40px;height:40px}
+div{z-index:50;background:red}aside{z-index:1;background:#227755}
+</style><section><div></div></section><aside></aside>'''
+        self.assertEqual(self.render(page.replace('ALPHA', '.9999999')).rgb(10, 10), 0x227755)
+        self.assertEqual(self.render(page.replace('ALPHA', 'calc(30% + 60% + 10%)')).rgb(10, 10), 0xFF0000)
+
+    def test_opacity_zero_level_groups_paint_above_normal_flow(self):
+        image = self.render('''<!doctype html><style>body{margin:0}a{display:block;width:40px;height:40px}
+#front{opacity:.5;background:red} #back{margin-top:-40px;background:blue}
+aside{position:absolute;top:0;left:20px;width:20px;height:20px;background:green}
+</style><a id="front" href="#front"></a><a id="back" href="#back"></a><aside></aside>''')
+        self.assertEqual([image.rgb(x, 10) for x in (10, 25)], [0x80007F, 0x008000])
+
+    def test_opacity_nested_offscreen_groups_do_not_abort_a_frame(self):
+        markup = '''<!doctype html><style>body{margin:0}
+main{margin-top:2000px} main div{width:1px;height:1px;opacity:.5}
+aside{position:fixed;top:0;left:0;width:20px;height:20px;background:#227755}
+em{position:fixed;top:465px;left:0;width:20px;height:15px;background:blue}
+</style><aside></aside><main><div style="opacity:.5">'''
+        # The deep layers are offscreen, but outer opacity still applies to the visible fixed child.
+        image = self.render(markup + '<em></em>' + '<div>' * 112 + '</div>' * 112 + '</div></main>')
+        self.assertEqual(image.rgb(10, 10), 0x227755)
+        self.assertEqual(image.rgb(10, 470), 0x7F7FFF)
+
+    def test_opacity_clamps_large_signed_values_before_they_paint(self):
+        image = self.render('''<!doctype html><style>body{margin:0}div{width:20px;height:20px;background:red}
+.hidden{opacity:.25;opacity:-1e13}.shown{opacity:0;opacity:999e9999%}
+</style><div class="hidden"></div><div class="shown"></div>''')
+        self.assertEqual([image.rgb(10, y) for y in (10, 30)], [0xFFFFFF, 0xFF0000])
+
     def test_display_contents_skips_the_box_but_keeps_selectors_inheritance_and_pseudos(self):
         image = self.render('''<!doctype html><style>body{margin:0} main{width:90px;height:40px;background:#eeeeee}
 section{display:contents;color:#227755;position:relative;left:100px;contain:paint;overflow:clip;border:20px solid red}

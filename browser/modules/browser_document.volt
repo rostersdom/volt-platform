@@ -158,7 +158,7 @@ unsafe fn browser_draw_document_at(surface: ptr<char>, page: ptr<BrowserPage>, v
         let transforms: ptr<WebTransform>
         let projected: i64 = browser_project_transforms(page, positions, view.y, &transforms)
         if projected < 0: return projected
-        browser_draw_visual(cr, &metrics, page, view, paint, positions, transforms)
+        browser_draw_visual(cr, &metrics, page, view, zoom, paint, positions, transforms)
         if cairo_status(cr) != 0: return -22
         return 0
     pango_font_description_set_family(font, "Noto Sans Mono, DejaVu Sans Mono, Monospace" as ptr<char>)
@@ -481,12 +481,41 @@ unsafe fn browser_draw_clips(cr: ptr<char>, page: ptr<BrowserPage>, styles: ptr<
     cairo_clip_extents(cr, &left, &top, &right, &bottom)
     return left < right and top < bottom
 
-unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, view: BrowserRect, paint: ptr<WebAnimationPaint>, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>):
+unsafe fn browser_opacity_end(cr: ptr<char>, opacity: i64):
+    # Do not retain a completed layer as the source of a subsequent group.
+    cairo_pop_group_to_source(cr)
+    cairo_paint_with_alpha(cr, (opacity as f64) / (WEB_OPAQUE as f64))
+    cairo_restore(cr)
+
+unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, view: BrowserRect, zoom: i64, paint: ptr<WebAnimationPaint>, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>):
+    let depth: i64 = page.storage.visual.opacity_depth
+    if depth == 0 or depth * view.w * view.h * zoom * zoom <= 33554432:
+        browser_draw_visual_band(cr, metrics, page, view, paint, positions, transforms)
+        return
+    # Bound simultaneous layer pixels to 128 MiB by replaying device-aligned bands.
+    let band: i64 = max(1, 33554432 / (depth * max(1, view.w) * zoom * zoom))
+    let y: i64 = 0
+    while y < view.h:
+        cairo_save(cr)
+        cairo_rectangle(cr, 0.0, y as f64, view.w as f64, min(band, view.h - y) as f64)
+        cairo_clip(cr)
+        browser_draw_visual_band(cr, metrics, page, view, paint, positions, transforms)
+        cairo_restore(cr)
+        if cairo_status(cr) != 0: return
+        y += band
+
+unsafe fn browser_draw_visual_band(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr<BrowserPage>, view: BrowserRect, paint: ptr<WebAnimationPaint>, positions: ptr<WebScrollPosition>, transforms: ptr<WebTransform>):
     let styles: ptr<BrowserStyle> = buffer_data(&page.storage.visual.styles)
     let generated: ptr<WebGenerated> = &page.storage.visual.generated
     let math: ptr<Buffer<WebMathNode>> = &page.storage.visual.math
     let math_view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), page.layout_width, page.layout_height)
     let overflow_clips: ptr<WebOverflowClip> = browser_overflow_clips(page)
+    let root: i64 = web_paint_root(page.source, page.nodes)
+    let root_group: bool = root > 0 and not page.boxes[root].hidden and styles[root].display != WEB_BOXLESS and styles[root].opacity < WEB_OPAQUE
+    if root_group:
+        if styles[root].opacity == 0: return
+        cairo_save(cr)
+        cairo_push_group(cr)
     let canvas_node: i64 = browser_canvas_background(page, styles, paint)
     if canvas_node > 0:
         let rect: BrowserRect = browser_project_box(page, canvas_node, positions, view.y)
@@ -506,10 +535,28 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
     let active_clip: i64 = 0
     let active_overflow: i64 = 0
     let clip_nonempty: bool = true
+    let transparent: i64 = 0
+    let depth: i64 = 0
+    let opened: i64 = 0
     let default_offset: i64 = 0 - view.y
     while true:
         let entry: i64 = web_paint_next(&cursor)
         if entry == 0: break
+        if transparent > 0:
+            if entry == WEB_PAINT_GROUP_END - transparent: transparent = 0
+            continue
+        if entry < WEB_PAINT_GROUP_END:
+            let node: i64 = WEB_PAINT_GROUP_END - entry
+            if root_group and node == root: continue
+            if opened == depth:
+                if active_clip > 0 or active_overflow > 0: cairo_restore(cr)
+                active_clip = 0
+                active_overflow = 0
+                clip_nonempty = true
+                browser_opacity_end(cr, styles[node].opacity)
+                opened -= 1
+            depth -= 1
+            continue
         let origin: i64 = entry
         let fragment: ptr<CssFlowFragment>
         if entry < 0:
@@ -517,6 +564,11 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
             origin = fragment.node_index
         if page.boxes[origin].hidden: continue
         if entry > 0 and (page.nodes[origin].kind != HTML_ELEMENT or styles[origin].display == WEB_BOXLESS): continue
+        if entry > 0 and styles[origin].opacity < WEB_OPAQUE and (not root_group or origin != root):
+            if styles[origin].opacity == 0:
+                transparent = origin
+                continue
+            depth += 1
         let owner: i64 = 0
         if transforms != (0 as ptr<WebTransform>): owner = transforms[origin].owner
         if owner < 0: continue
@@ -524,6 +576,38 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
             clip_owner = owner
             clip = viewport
             if owner > 0: clip = browser_transform_clip(&transforms[owner], viewport)
+        let rect: BrowserRect
+        let top: i64 = 0
+        let right: i64 = 0
+        let visible: bool = false
+        let pseudo: ptr<WebPseudo>
+        let style: ptr<BrowserStyle> = &styles[origin]
+        if entry > 0:
+            if style.invisible: continue
+            rect = browser_project_box(page, origin, positions, view.y)
+            if rect.w <= 0 or rect.h <= 0: continue
+            if style.shadow[0] == 0 and (rect.y >= clip.y + clip.h or rect.y + rect.h <= clip.y or rect.x >= clip.x + clip.w or rect.x + rect.w <= clip.x): continue
+        else:
+            top = fragment.y + default_offset
+            if positions != (0 as ptr<WebScrollPosition>): top = fragment.y + positions[origin].origin
+            right = min(clip.x + clip.w, fragment.clip_x + fragment.clip_width)
+            visible = top < clip.y + clip.h and top + fragment.line_height > clip.y and fragment.x < right
+            if fragment.pseudo == 0:
+                if not visible or style.invisible: continue
+            else:
+                pseudo = web_pseudo_at(generated, origin, fragment.pseudo)
+                if pseudo == (0 as ptr<WebPseudo>) or pseudo.style.invisible: continue
+                if not visible and pseudo.style.shadow[0] == 0: continue
+        # Groups with no visible draws need no surface; a descendant may still paint out of its box.
+        if opened < depth:
+            if active_clip > 0 or active_overflow > 0: cairo_restore(cr)
+            active_clip = 0
+            active_overflow = 0
+            clip_nonempty = true
+            while opened < depth:
+                cairo_save(cr)
+                cairo_push_group(cr)
+                opened += 1
         let clipping: i64 = styles[origin].clip_owner
         let overflow: i64 = web_overflow_owner(overflow_clips, origin, entry < 0)
         if clipping != active_clip or overflow != active_overflow:
@@ -536,10 +620,6 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
                 clip_nonempty = browser_draw_clips(cr, page, styles, clipping, overflow_clips, overflow, positions, transforms, view.y, &math_view)
         if not clip_nonempty: continue
         if entry > 0:
-            let rect: BrowserRect = browser_project_box(page, origin, positions, view.y)
-            let style: ptr<BrowserStyle> = &styles[origin]
-            if style.invisible: continue
-            if style.shadow[0] == 0 and (rect.y >= clip.y + clip.h or rect.y + rect.h <= clip.y or rect.x >= clip.x + clip.w or rect.x + rect.w <= clip.x): continue
             if owner > 0:
                 cairo_save(cr)
                 cairo_transform(cr, &transforms[owner].matrix)
@@ -551,17 +631,6 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
             else: browser_draw_visual_box(cr, style, rect, clip, origin == canvas_node, &shadow_budget, &math_view)
             if owner > 0: cairo_restore(cr)
             continue
-        let top: i64 = fragment.y + default_offset
-        if positions != (0 as ptr<WebScrollPosition>): top = fragment.y + positions[origin].origin
-        let right: i64 = min(clip.x + clip.w, fragment.clip_x + fragment.clip_width)
-        let visible: bool = top < clip.y + clip.h and top + fragment.line_height > clip.y and fragment.x < right
-        let pseudo: ptr<WebPseudo>
-        if fragment.pseudo == 0:
-            if not visible or styles[origin].invisible: continue
-        else:
-            pseudo = web_pseudo_at(generated, origin, fragment.pseudo)
-            if pseudo == (0 as ptr<WebPseudo>) or pseudo.style.invisible: continue
-            if not visible and pseudo.style.shadow[0] == 0: continue
         if owner > 0:
             cairo_save(cr)
             cairo_transform(cr, &transforms[owner].matrix)
@@ -571,17 +640,18 @@ unsafe fn browser_draw_visual(cr: ptr<char>, metrics: ptr<WebMetrics>, page: ptr
             if paint != (0 as ptr<WebAnimationPaint>): color = paint[origin].color
             browser_draw_visual_run(cr, metrics, page, fragment, &styles[origin], top, right, clip, &math_view, color)
         else:
-            let style: BrowserStyle = pseudo.style
+            let sampled: BrowserStyle = pseudo.style
             if paint != (0 as ptr<WebAnimationPaint>):
-                if style.paint_color_inherited: style.color = paint[origin].color
-                if style.paint_background_inherited: style.background = paint[origin].background
-            if fragment.byte_length == 0 or style.display == WEB_INLINE:
+                if sampled.paint_color_inherited: sampled.color = paint[origin].color
+                if sampled.paint_background_inherited: sampled.background = paint[origin].background
+            if fragment.byte_length == 0 or sampled.display == WEB_INLINE:
                 let left: i64 = max(fragment.clip_x, fragment.x)
                 let end: i64 = min(fragment.clip_x + fragment.clip_width, fragment.x + fragment.advance)
                 let piece: BrowserRect = BrowserRect(left, top, end - left, fragment.line_height)
-                browser_draw_visual_box(cr, &style, piece, clip, false, &shadow_budget, &math_view)
-            if fragment.byte_length > 0 and visible: browser_draw_visual_run(cr, metrics, page, fragment, &style, top, right, clip, &math_view, style.color)
+                browser_draw_visual_box(cr, &sampled, piece, clip, false, &shadow_budget, &math_view)
+            if fragment.byte_length > 0 and visible: browser_draw_visual_run(cr, metrics, page, fragment, &sampled, top, right, clip, &math_view, sampled.color)
         if owner > 0:
             cairo_restore(cr)
             if visible: pango_cairo_update_layout(cr, metrics.layout)
     if active_clip > 0 or active_overflow > 0: cairo_restore(cr)
+    if root_group: browser_opacity_end(cr, styles[root].opacity)

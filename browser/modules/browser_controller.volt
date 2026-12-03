@@ -1498,10 +1498,12 @@ unsafe fn browser_layout_visual(page: ptr<BrowserPage>, storage: ptr<BrowserPage
             context.generated = 0 as ptr<WebGenerated>
             layout.text_capacity = ordinary
             status = browser_visual_flow(&context)
+        let opacity_depth: i64 = 0
         if status >= 0:
             if context.stacked:
                 let ordered: i64 = web_build_paint_order(layout, styles, &storage.paint_order, transfer)
                 if ordered < 0: return ordered
+                opacity_depth = ordered
             else: storage.paint_order.storage.len = 0
         if status >= 0 and recascade and storage != page.storage:
             let committed: i64 = browser_transition_commit(page, layout, styles, &storage.visual.transitions, elapsed)
@@ -1516,6 +1518,7 @@ unsafe fn browser_layout_visual(page: ptr<BrowserPage>, storage: ptr<BrowserPage
             visual.generated = storage.visual.generated
             storage.visual.generated = prior_generated
         if status >= 0:
+            visual.opacity_depth = opacity_depth
             visual.positioned_layout = context.positioned
             visual.view_transforms.storage.len = 0
             visual.transformed_layout = context.transformed
@@ -1761,6 +1764,7 @@ unsafe fn browser_js_read_style(context: ptr<char>, node: i64, key: i64) -> i64:
         if not style.border_box: size -= insets
         return max(0, size) + 1000001
     if key == 11: return style.weight as i64
+    if key == 13: return style.opacity
     return style.italic as i64
 
 unsafe fn browser_prepare_loaded_document(source_buffer: ptr<ByteBuffer>, url: string, page: ptr<BrowserPage>, view: BrowserViewport, transfer: ptr<HttpTransfer>, csp: ptr<BrowserPolicy>) -> i64:

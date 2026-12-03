@@ -244,15 +244,15 @@ document.getElementById('out').textContent = 'Matched';
     def test_get_computed_style_reads_the_native_cascade_and_used_box_size(self):
         page = self.html("computed-style", '''<!doctype html><style>body{margin:0;color:#224466;font-size:20px}
 @layer low, high;
-@layer low{#probe{border-right:3px solid red;color:inherit}}
-@layer high{#probe{border-right-width:revert-layer;color:unset}}
+@layer low{#probe{border-right:3px solid red;color:inherit;opacity:calc(100% - 50%)}}
+@layer high{#probe{border-right-width:revert-layer;color:unset;opacity:revert-layer}}
 @media (min-width:640px){#probe{width:calc(5em + 4px);height:10px;padding:calc(5% + 2px)}}
 </style><section style="width:200px"><div id="probe"></div></section><p id="out">Fallback</p>
 <p id="hidden" style="display:none;width:25.5%"></p><span id="boxless" style="display:contents;width:31px"></span><script>
 var element = document.getElementById('probe');
 var style = getComputedStyle(element);
 if (style.color !== 'rgb(34, 68, 102)' || style.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
-    style.width !== '104px' || style.height !== '10px' || style.display !== 'block' ||
+    style.width !== '104px' || style.height !== '10px' || style.display !== 'block' || style.opacity !== '0.5' ||
     style.getPropertyValue('BORDER-RIGHT-WIDTH') !== '3px' || style.borderTopWidth !== '0px' ||
     style.visibility !== 'visible' || style.fontSize !== '20px' || style.getPropertyValue('not-a-property') !== '' ||
     getComputedStyle(document.getElementById('hidden')).width !== '25.5%' ||

@@ -19,9 +19,16 @@ unsafe fn web_containment_applies(out: ptr<CssLayoutContext>, styles: ptr<Browse
 unsafe fn web_starts_context(out: ptr<CssLayoutContext>, styles: ptr<BrowserStyle>, node: i64) -> bool:
     let style: ptr<BrowserStyle> = &styles[node]
     if style.display == WEB_BOXLESS: return false
-    return style.position == WEB_POSITION_FIXED or style.position == WEB_POSITION_STICKY or (style.position != WEB_POSITION_STATIC and style.z_index != WEB_Z_AUTO) or web_transform_affects_box(style, &out.boxes[node]) or web_containment_applies(out, styles, node, WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)
+    return style.opacity < WEB_OPAQUE or style.position == WEB_POSITION_FIXED or style.position == WEB_POSITION_STICKY or (style.position != WEB_POSITION_STATIC and style.z_index != WEB_Z_AUTO) or web_transform_affects_box(style, &out.boxes[node]) or web_containment_applies(out, styles, node, WEB_CONTAIN_LAYOUT | WEB_CONTAIN_PAINT)
 
-# Positive entries are box nodes; negative entries are one-based run indices.
+# Group ends live below every possible one-based fragment index.
+const WEB_PAINT_GROUP_END: i64 = 0 - CSS_FRAGMENT_LIMIT - 1
+
+unsafe fn web_paint_root(source: string, nodes: ptr<HtmlNode>) -> i64:
+    let root: i64 = nodes[0].first_child
+    while root > 0 and not html_name_equal(source, &nodes[root], "html"): root = nodes[root].next_sibling
+    return root
+
 struct WebPaintCursor:
     fragments: ptr<CssFlowFragment>
     nodes: i64
@@ -87,6 +94,8 @@ struct WebStackPlan:
     child_count: i64
     order: ptr<i32>
     used: i64
+    styles: ptr<BrowserStyle>
+    opacity_depth: i64
 
 unsafe fn web_stack_compare(a: ptr<char>, b: ptr<char>) -> i32:
     let left: ptr<WebStackChild> = a as ptr<WebStackChild>
@@ -100,7 +109,11 @@ unsafe fn web_stack_compare(a: ptr<char>, b: ptr<char>) -> i32:
     return 0
 
 # shortcut: preserve the root's ordinary DOM order, except for fixed/sticky overlays and signed levels.
-unsafe fn web_emit_context(plan: ptr<WebStackPlan>, node: i64):
+unsafe fn web_emit_context(plan: ptr<WebStackPlan>, node: i64, depth: i64):
+    let translucent: bool = node > 0 and plan.styles[node].opacity < WEB_OPAQUE
+    if translucent and plan.styles[node].opacity > 0:
+        depth += 1
+        plan.opacity_depth = max(plan.opacity_depth, depth)
     if node > 0:
         plan.order[plan.used] = node as i32
         plan.used += 1
@@ -109,7 +122,7 @@ unsafe fn web_emit_context(plan: ptr<WebStackPlan>, node: i64):
     while child > 0 and child <= plan.child_count:
         let item: ptr<WebStackChild> = &plan.children[child - 1]
         if item.parent != node or item.level >= 0: break
-        web_emit_context(plan, item.node)
+        web_emit_context(plan, item.node, depth)
         child += 1
     for phase in 0..2:
         let at: i64 = scope.flow.first
@@ -117,7 +130,7 @@ unsafe fn web_emit_context(plan: ptr<WebStackPlan>, node: i64):
         while at > 0:
             let item: WebStackLink = plan.links[at - 1]
             let entry: i64 = item.entry as i64
-            if entry > 0 and plan.scopes[entry].owner == entry: web_emit_context(plan, entry)
+            if entry > 0 and plan.scopes[entry].owner == entry: web_emit_context(plan, entry, depth)
             else:
                 plan.order[plan.used] = item.entry
                 plan.used += 1
@@ -126,8 +139,11 @@ unsafe fn web_emit_context(plan: ptr<WebStackPlan>, node: i64):
     while child > 0 and child <= plan.child_count:
         let item: ptr<WebStackChild> = &plan.children[child - 1]
         if item.parent != node: break
-        web_emit_context(plan, item.node)
+        web_emit_context(plan, item.node, depth)
         child += 1
+    if translucent:
+        plan.order[plan.used] = (WEB_PAINT_GROUP_END - node) as i32
+        plan.used += 1
 
 # Paint-order entries are positive box nodes or negative one-based fragment indices.
 unsafe fn web_build_paint_order(out: ptr<CssLayoutContext>, styles: ptr<BrowserStyle>, order: ptr<Buffer<i32>>, transfer: ptr<HttpTransfer>) -> i64:
@@ -140,11 +156,13 @@ unsafe fn web_build_paint_order(out: ptr<CssLayoutContext>, styles: ptr<BrowserS
     defer buffer_free(&children)
     # Layout bounds both counts, and the tree depth bounds recursion during emission.
     let capacity: i64 = out.node_count + out.fragment_count
-    if buffer_reserve(&scopes, out.node_count) < 0 or buffer_reserve(&links, capacity) < 0 or buffer_reserve(order, capacity) < 0: return -12
+    let groups: i64 = 0
+    for node in 1..out.node_count:
+        if styles[node].display != WEB_BOXLESS and not out.boxes[node].hidden and out.nodes[node].kind == HTML_ELEMENT and styles[node].opacity < WEB_OPAQUE: groups += 1
+    if buffer_reserve(&scopes, out.node_count) < 0 or buffer_reserve(&links, capacity) < 0 or buffer_reserve(order, capacity + groups) < 0: return -12
     let scope: ptr<WebStackScope> = buffer_data(&scopes)
     let items: ptr<WebStackLink> = buffer_data(&links)
-    let root: i64 = out.nodes[0].first_child
-    while root > 0 and not html_name_equal(out.html_source, &out.nodes[root], "html"): root = out.nodes[root].next_sibling
+    let root: i64 = web_paint_root(out.html_source, out.nodes)
     let cursor: WebPaintCursor = web_paint_cursor(out.fragments, out.node_count, out.fragment_count, 0 as ptr<i32>, 0, false)
     let visited: i64 = 0
     let used: i64 = 0
@@ -180,7 +198,9 @@ unsafe fn web_build_paint_order(out: ptr<CssLayoutContext>, styles: ptr<BrowserS
                     if status < 0: return status
                     continue
                 above = scope[owner].layered or style.position == WEB_POSITION_FIXED or style.position == WEB_POSITION_STICKY
-            elif scope[owner].layered and style.position != WEB_POSITION_STATIC:
+                # Opacity contexts and positioned auto/zero boxes share a DOM-ordered phase.
+                if groups > 0 and node != root: above = true
+            elif (scope[owner].layered or groups > 0) and style.position != WEB_POSITION_STATIC:
                 above = true
                 scope[node].above = true
         elif out.boxes[node].hidden: continue
@@ -199,10 +219,10 @@ unsafe fn web_build_paint_order(out: ptr<CssLayoutContext>, styles: ptr<BrowserS
         if sorted[i].level < 0:
             if scope[parent].negative == 0: scope[parent].negative = i + 1
         elif scope[parent].positive == 0: scope[parent].positive = i + 1
-    let plan: WebStackPlan = WebStackPlan(scope, items, sorted, count, buffer_data(order), 0)
-    web_emit_context(&plan, 0)
+    let plan: WebStackPlan = WebStackPlan(scope, items, sorted, count, buffer_data(order), 0, styles, 0)
+    web_emit_context(&plan, 0, 0)
     if transfer != (0 as ptr<HttpTransfer>):
         let remaining: i64 = http_transfer_remaining(transfer)
         if remaining < 0: return remaining
     order.storage.len = plan.used * sizeof(i32)
-    return 0
+    return plan.opacity_depth

@@ -215,6 +215,16 @@ unsafe fn visual_check(path: string) -> i64:
     if browser_prepare_document(&data, "boxless-link.html", &page, 640) != 0: panic("boxless link layout failed")
     if browser_hit_test(&page, 0, 55, 15, &target[0]) <= 0 or (&target[0]) as string != "#boxless": panic("boxless ancestor lost its link target")
     if browser_hit_test(&page, 0, 85, 15, &target[0]) > 0 or page.document_height != 80: panic("boxless link created extra hit or scroll geometry")
+    let transparent: string = "<style>body{margin:0}a{position:absolute;top:0;left:0;width:50px;height:20px}a:last-child{opacity:0}</style><main><a href='#visible'></a><a href='#transparent'></a></main>"
+    data.len = 0
+    if http_append_text(&data, transparent) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "transparent-link.html", &page, 640) != 0: panic("opacity layout failed")
+    if browser_hit_test(&page, 0, 10, 10, &target[0]) <= 0 or (&target[0]) as string != "#transparent": panic("opacity zero incorrectly disabled pointer hits")
+    let layered: string = "<style>body{margin:0}a{display:block;width:40px;height:40px}#front{opacity:.5;background:red}#back{margin-top:-40px;background:blue}</style><a id='front' href='#front'></a><a id='back' href='#back'></a>"
+    data.len = 0
+    if http_append_text(&data, layered) < 0 or bytes_push(&data, 0 as u8) < 0: return 1
+    if browser_prepare_document(&data, "layered-opacity.html", &page, 640) != 0: panic("layered opacity layout failed")
+    if browser_hit_test(&page, 0, 10, 10, &target[0]) <= 0 or (&target[0]) as string != "#front": panic("opacity group hit order disagreed with the zero-level stacking phase")
     return 0
 
 fn main() -> i64:

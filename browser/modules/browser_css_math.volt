@@ -122,6 +122,56 @@ unsafe fn web_math_read_number(parser: ptr<WebMathParser>) -> WebMathValue:
     parser.at = i
     return web_math_number(number)
 
+# For clamped properties, a well-formed literal may exceed the expression arena's range.
+unsafe fn web_math_read_wide_literal(parser: ptr<WebMathParser>) -> WebMathValue:
+    let p: ptr<char> = parser.text
+    let i: i64 = parser.at
+    let end: i64 = parser.end
+    let negative: bool = i < end and p[i] == '-'
+    if i < end and (negative or p[i] == '+'): i += 1
+    let fraction: bool = false
+    let digits: i64 = 0
+    let whole: i64 = 0
+    let leading: i64 = 0
+    let kept: i64 = 0
+    let mantissa: f64 = 0.0
+    while i < end:
+        if not fraction and p[i] == '.' and web_math_digit(p, i + 1, end):
+            fraction = true
+        elif web_math_digit(p, i, end):
+            let digit: i64 = p[i] as i64 - 48
+            if not fraction: whole += 1
+            digits += 1
+            if kept == 0 and digit == 0: leading += 1
+            elif kept < 16:
+                kept += 1
+                mantissa = mantissa * 10.0 + (digit as f64)
+        else: break
+        i += 1
+    if digits == 0: return web_math_invalid()
+    let power: i64 = whole - leading - kept
+    if i < end and (p[i] == 'e' or p[i] == 'E'):
+        let next: i64 = i + 1
+        let down: bool = next < end and p[next] == '-'
+        if next < end and (down or p[next] == '+'): next += 1
+        if web_math_digit(p, next, end):
+            let exponent: i64 = 0
+            while web_math_digit(p, next, end):
+                exponent = min(digits + 350, exponent * 10 + p[next] as i64 - 48)
+                next += 1
+            if down: power -= exponent
+            else: power += exponent
+            i = next
+    parser.at = i
+    if mantissa == 0.0 or power < -332: return WebMathValue(1, -1, 0.0)
+    if power > 12: mantissa = WEB_MATH_LIMIT
+    elif power < 0:
+        for step in 0..0 - power: mantissa /= 10.0
+    else:
+        for step in 0..power: mantissa *= 10.0
+    if negative: mantissa = 0.0 - mantissa
+    return WebMathValue(1, -1, mantissa)
+
 unsafe fn web_math_literal(parser: ptr<WebMathParser>) -> WebMathValue:
     let value: WebMathValue = web_math_read_number(parser)
     if value.kind == 0: return value

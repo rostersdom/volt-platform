@@ -145,6 +145,7 @@ struct BrowserStyle:
     indent_mode: i64
     overflow_clip_margin: i64
     overflow_clip_box: i64
+    opacity: i64
 
 struct WebPseudo:
     style: BrowserStyle
@@ -217,7 +218,7 @@ struct WebDeclarations:
     rollback: ptr<WebRollback>
 
 # Margin/padding sides have separate cascade slots for their shorthand and longhands.
-const WEB_FIELDS: i64 = 103
+const WEB_FIELDS: i64 = 104
 const WEB_WIN_ANIMATION: i64 = WEB_FIELDS
 const WEB_WIN_TRANSITION: i64 = WEB_WIN_ANIMATION + WEB_ANIMATION_FIELDS
 const WEB_WIN_TRANSFORM: i64 = WEB_WIN_TRANSITION + WEB_TRANSITION_FIELDS * 2
@@ -246,6 +247,8 @@ const WEB_INDENT_HANGING: i64 = 2
 const WEB_OVERFLOW_CLIP_MARGIN: i64 = 101
 const WEB_CLIP_CONTENT_BOX: i64 = 1
 const WEB_CLIP_BORDER_BOX: i64 = 2
+const WEB_OPACITY_FIELD: i64 = 103
+const WEB_OPAQUE: i64 = 1000000
 const WEB_BORDER_ALL: i64 = 128
 const WEB_FONT_ALL: i64 = 129
 const WEB_BACKGROUND_ALL: i64 = 130
@@ -538,6 +541,33 @@ unsafe fn web_overflow_clip_margin(p: ptr<char>, start: i64, end: i64, values: p
         start = css_trivia(p, stop, end)
         if start < 0: return false
     return has_box or has_length
+
+unsafe fn web_read_opacity(p: ptr<char>, start: i64, end: i64, math: ptr<Buffer<WebMathNode>>) -> i64:
+    let number: f64 = 0.0
+    if web_math_function(p, start, end) > 0:
+        let saved: i64 = math.storage.len
+        let value: WebMathValue = web_math_read(math, p, start, end)
+        number = value.number
+        if value.kind == 3:
+            let view: WebMathView = WebMathView(buffer_data(math), buffer_len(math), 0, 0)
+            # Do arithmetic in percentage points before dividing once by 100.
+            number = web_math_eval(&view, value.node, WebMathBasis(100, 0, 0)) / 100.0
+        math.storage.len = saved
+        if value.kind != 1 and value.kind != 3: return -2
+    else:
+        let parser: WebMathParser = WebMathParser(p, start, end, 0, 0, 0, math)
+        let value: WebMathValue = web_math_read_number(&parser)
+        if value.kind == 0:
+            parser.at = start
+            value = web_math_read_wide_literal(&parser)
+        if value.kind != 1: return -2
+        number = value.number
+        if parser.at + 1 == end and p[parser.at] == '%': number /= 100.0
+        elif parser.at != end: return -2
+    if number <= 0.0: return 0
+    if number >= 1.0: return WEB_OPAQUE
+    # Preserve the stacking context even when the alpha is indistinguishable in pixels.
+    return clamp((number * (WEB_OPAQUE as f64) + 0.5) as i64, 1, WEB_OPAQUE - 1)
 
 fn web_has_percentage(length: i64) -> bool:
     if web_math_handle(length): return web_math_percentage(length)
@@ -1107,6 +1137,7 @@ unsafe fn web_property_field(source: string, decl: ptr<CssDeclaration>) -> i64:
     if css_property_equal(source, decl, "clip"): return WEB_CLIP_FIELD
     if css_property_equal(source, decl, "text-indent"): return WEB_INDENT_FIELD
     if css_property_equal(source, decl, "overflow-clip-margin"): return WEB_OVERFLOW_CLIP_MARGIN
+    if css_property_equal(source, decl, "opacity"): return WEB_OPACITY_FIELD
     return -1
 
 unsafe fn web_overflow(source: string, start: i64, end: i64) -> i64:
@@ -1192,6 +1223,7 @@ unsafe fn web_property(source: string, decl: ptr<CssDeclaration>, field: i64, va
     elif field == WEB_CLIP_FIELD: return web_clip_parse(p, start, end, &value.values[0], math)
     elif field == WEB_INDENT_FIELD: return web_indent_parse(p, start, end, &value.values[0], math)
     elif field == WEB_OVERFLOW_CLIP_MARGIN: return web_overflow_clip_margin(p, start, end, &value.values[0], math)
+    elif field == WEB_OPACITY_FIELD: result = web_read_opacity(p, start, end, math)
     elif field == WEB_POSITION_FIELD:
         if css_value_equal(source, decl, "static"): result = WEB_POSITION_STATIC
         elif css_value_equal(source, decl, "relative"): result = WEB_POSITION_RELATIVE
@@ -1536,7 +1568,7 @@ unsafe fn web_replay_values(state: ptr<WebDeclarations>, content: ptr<WebContent
         if history[i].value.deferred or value == WEB_VALUE_REVERT or value == WEB_VALUE_REVERT_LAYER:
             has_rollback = true
             break
-    let rollback: [121]WebRollback  # WEB_WINNERS
+    let rollback: [122]WebRollback  # WEB_WINNERS
     if has_rollback:
         if count > 1: qsort(history as ptr<char>, count as u64, sizeof(WebCascadeValue) as u64, callback(web_candidate_order))
         state.rollback = &rollback[0]
@@ -1636,6 +1668,7 @@ unsafe fn web_inline_style(state: ptr<WebDeclarations>, bytes: ptr<char>, length
     return 0
 
 unsafe fn web_inherited(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>):
+    style.opacity = WEB_OPAQUE
     style.color = 0
     style.paint_color_inherited = true
     style.font = 16
@@ -1781,6 +1814,7 @@ unsafe fn web_computed_field(style: ptr<BrowserStyle>, field: i64) -> i64:
     if field == WEB_INDENT_FIELD + 1: return style.indent_mode
     if field == WEB_OVERFLOW_CLIP_MARGIN: return style.overflow_clip_margin
     if field == WEB_OVERFLOW_CLIP_MARGIN + 1: return style.overflow_clip_box
+    if field == WEB_OPACITY_FIELD: return style.opacity
     if field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: return style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST]
     return style.inset[field - WEB_TOP_FIELD]
 
@@ -1873,6 +1907,7 @@ unsafe fn web_apply(style: ptr<BrowserStyle>, parent: ptr<BrowserStyle>, winners
             elif field == WEB_INDENT_FIELD + 1: style.indent_mode = v
             elif field == WEB_OVERFLOW_CLIP_MARGIN: style.overflow_clip_margin = web_bind_offset(v, math, style.font, root[0])
             elif field == WEB_OVERFLOW_CLIP_MARGIN + 1: style.overflow_clip_box = v
+            elif field == WEB_OPACITY_FIELD: style.opacity = v
             elif field >= WEB_GRID_ROWS_FIRST and field < WEB_GRID_AUTO_ROW: style.grid_row_tracks[field - WEB_GRID_ROWS_FIRST] = web_bind_length(v, math, style.font, root[0])
             elif field >= WEB_TOP_FIELD and field < WEB_TOP_FIELD + 4:
                 # Unlike nonnegative sizes, inset math is allowed to evaluate below zero.
@@ -2100,7 +2135,7 @@ unsafe fn browser_visual_styles(sheet: ptr<BrowserStyleSheet>, layout: ptr<CssLa
             web_var_begin(&vars, i)
             pending.storage.len = 0
             candidates.storage.len = 0
-            let winners: [121]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
+            let winners: [122]WebWinner  # WEB_WINNERS; VOLT array lengths are literals.
             let inline: [4097]char
             let inline_length: i64 = 0
             if not sheet.block_inline:

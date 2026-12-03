@@ -24,6 +24,7 @@ struct BrowserVisual:
     view_transforms: Buffer<WebTransform>
     overflow_clips: Buffer<WebOverflowClip>
     cssom_edges: Buffer<WebBoxEdges>
+    opacity_depth: i64
 
 struct WebAnimationPaint:
     color: i64
