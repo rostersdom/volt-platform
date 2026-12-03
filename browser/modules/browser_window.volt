@@ -229,6 +229,8 @@ unsafe fn browser_fit_page(c: ptr<BrowserControls>, controller: ptr<BrowserNavig
                 if zoom != c.zoom: return
             elif position.node >= 0:
                 offset = browser_reading_offset(page, position, offset)
+        elif page.storage != (0 as ptr<BrowserPageStorage>) and page.storage.js.pid > 0:
+            browser_reflow_page(page, controller.candidate_page, view)
         if not browser_reflow_needed(page, view) and c.status == reflow_error: c.status = ""
         c.zoom = zoom
         scroll.max_offset = paint_scroll_max(page.document_height, browser_view_height(c))
@@ -560,7 +562,7 @@ unsafe fn browser_poll_script_click(c: ptr<BrowserControls>, controller: ptr<Bro
         browser_script_follow_link(c, page)
         return true
     if reply.text != (0 as ptr<CssTextOverrides>):
-        let view: BrowserViewport = BrowserViewport(page.layout_width, page.layout_height)
+        let view: BrowserViewport = BrowserViewport(js.viewport_width, js.viewport_height)
         if browser_relayout(page, controller.candidate_page, view, reply.text) < 0:
             browser_js_text_free(reply.text)
             browser_js_stop(js)

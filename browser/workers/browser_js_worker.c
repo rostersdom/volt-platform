@@ -26,10 +26,10 @@ static struct { int64_t node, length; int modified; unsigned char text[TEXT_BYTE
 static size_t element_count;
 static char code[CODE_BYTES + 1];
 static int dirty;
-static int css_enabled;
+static int css_enabled, media_enabled;
 
 static const char bootstrap[] =
-    "(function(record, agent, probe) {'use strict';"
+    "(function(record, agent, probe, mediaQueries) {'use strict';"
     "var create=Object.create, define=Object.defineProperty, str=String, typeError=TypeError;"
     "var apply=Function.prototype.call.bind(Function.prototype.apply);"
     "var ids=create(null), nodes=create(null), api=create(null);"
@@ -46,6 +46,17 @@ static const char bootstrap[] =
     "   return probe(first,str(arguments[1]));"
     " }};"
     " define(this,'CSS',{value:css,writable:true,configurable:true,enumerable:true});"
+    "}"
+    "if(mediaQueries){"
+    " var trim=Function.prototype.call.bind(String.prototype.trim);"
+    " define(this,'matchMedia',{writable:true,configurable:true,enumerable:true,value:function matchMedia(query){"
+    "   if(new.target||arguments.length===0||typeof query==='symbol')throw new typeError('Expected a media query string');"
+    "   var text=str(query), list={};"
+    /* shortcut: expose the trimmed query until native CSSOM serialization exists. */
+    "   define(list,'media',{value:trim(text),enumerable:true});"
+    "   define(list,'matches',{get:function(){return probe(text,'',true);},enumerable:true});"
+    "   return list;"
+    " }});"
     "}"
     "var failed=false;"
     "function invoke(fn,target,ev){try{apply(fn,target,[ev]);}catch(e){failed=true;}}"
@@ -116,13 +127,13 @@ static int64_t receive_word(int64_t min, int64_t max) {
 
 static void send_word(int64_t value) { io_exact(&value, sizeof(value), 1); }
 
-static int css_query(const char *first, size_t length, const char *second, size_t value_length) {
+static int css_query(const char *first, size_t length, const char *second, size_t value_length, int media) {
     if (length > CSS_QUERY_BYTES || value_length > CSS_QUERY_BYTES ||
         length + value_length + (second != NULL) > CSS_QUERY_BYTES ||
-        length + value_length == 0 || memchr(first, 0, length) ||
+        (!media && length + value_length == 0) || memchr(first, 0, length) ||
         (second && memchr(second, 0, value_length))) return 0;
     send_word(-(int64_t)(8 + length + value_length + (second != NULL)));
-    send_word(second ? (int64_t)length : -1);
+    send_word(media ? -2 : second ? (int64_t)length : -1);
     io_exact((void *)first, length, 1);
     if (second) {
         char colon = ':';
@@ -211,20 +222,22 @@ static duk_ret_t record_text(duk_context *ctx) {
 
 static duk_ret_t probe_css(duk_context *ctx) {
     duk_idx_t count = duk_get_top(ctx);
+    int media = count == 3 && media_enabled;
+    int pair = !media && count > 1;
     duk_size_t length, value_length = 0;
     duk_require_lstring(ctx, 0, &length);
-    if (count > 1) duk_require_lstring(ctx, 1, &value_length);
+    if (pair) duk_require_lstring(ctx, 1, &value_length);
     struct utf8_text property = {0}, value = {0};
     if (length > CSS_QUERY_BYTES * 2 || value_length > CSS_QUERY_BYTES * 2) {
         duk_push_false(ctx);
         return 1;
     }
     duk_decode_string(ctx, 0, utf8_char, &property);
-    if (count > 1) duk_decode_string(ctx, 1, utf8_char, &value);
+    if (pair) duk_decode_string(ctx, 1, utf8_char, &value);
     if (property.pending) utf8_append(&property, 0xfffd);
     if (value.pending) utf8_append(&value, 0xfffd);
     duk_push_boolean(ctx, css_query((const char *)property.bytes, property.used,
-                     count > 1 ? (const char *)value.bytes : NULL, value.used));
+                      pair ? (const char *)value.bytes : NULL, value.used, media));
     return 1;
 }
 #endif
@@ -301,14 +314,16 @@ static JSValue record_text(JSContext *context, JSValueConst self, int argc, JSVa
 
 static JSValue probe_css(JSContext *context, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
-    if (!argc || !JS_IsString(argv[0]) || (argc > 1 && !JS_IsString(argv[1]))) return JS_FALSE;
+    int media = argc == 3 && media_enabled;
+    int pair = !media && argc > 1;
+    if (!argc || !JS_IsString(argv[0]) || (pair && !JS_IsString(argv[1]))) return JS_FALSE;
     struct utf8_text property = {0}, value = {0};
     int status = quickjs_text(context, argv[0], &property);
-    if (status > 0 && argc > 1) status = quickjs_text(context, argv[1], &value);
+    if (status > 0 && pair) status = quickjs_text(context, argv[1], &value);
     if (status < 0) return JS_EXCEPTION;
     if (!status) return JS_FALSE;
     return JS_NewBool(context, css_query((const char *)property.bytes, property.used,
-                      argc > 1 ? (const char *)value.bytes : NULL, value.used));
+                      pair ? (const char *)value.bytes : NULL, value.used, media));
 }
 
 static int engine_init(const char *agent) {
@@ -328,9 +343,10 @@ static int engine_init(const char *agent) {
     JSValue fn = JS_Eval(ctx, bootstrap, sizeof(bootstrap) - 1, "<volt-dom>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(fn)) return 1;
     JSValue args[] = {JS_NewCFunction(ctx, record_text, "record", 2), JS_NewString(ctx, agent),
-                      css_enabled ? JS_NewCFunction(ctx, probe_css, "supports", 2) : JS_UNDEFINED};
+                      css_enabled ? JS_NewCFunction(ctx, probe_css, "probe", 2) : JS_UNDEFINED,
+                      JS_NewBool(ctx, media_enabled)};
     if (JS_IsException(args[0]) || JS_IsException(args[1]) || JS_IsException(args[2])) return 1;
-    api = JS_Call(ctx, fn, global, 3, args);
+    api = JS_Call(ctx, fn, global, 4, args);
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, args[0]);
     JS_FreeValue(ctx, args[1]);
@@ -428,7 +444,8 @@ static int engine_init(const char *agent) {
     duk_push_string(ctx, agent);
     if (css_enabled) duk_push_c_function(ctx, probe_css, DUK_VARARGS);
     else duk_push_undefined(ctx);
-    if (duk_pcall_method(ctx, 3)) return 1;
+    duk_push_boolean(ctx, media_enabled);
+    if (duk_pcall_method(ctx, 4)) return 1;
     duk_push_heap_stash(ctx);
     duk_dup(ctx, -2);
     duk_put_prop_string(ctx, -2, "volt");
@@ -488,6 +505,8 @@ int main(int argc, char **argv) {
     if (setenv("TZ", "UTC0", 1)) return 1;
     tzset();
     css_enabled = argc == 3 && !strcmp(argv[2], "--css-supports-v1");
+    const char *media = getenv("VOLT_JS_MEDIA_QUERIES");
+    media_enabled = css_enabled && media && !strcmp(media, "1");
     /* No bytes from a document are read until the sandbox is installed. */
     if (isolate() || engine_init(argc > 1 ? argv[1] : "")) return 1;
     if (receive_word(1, 1) != 1) return 1; /* IPC version */

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from css_wpt import pinned_tree
-from css_wpt_api import ApiUnavailable, harness_scripts, parse_harness_result
+from css_wpt_api import ApiUnavailable, MEDIA_HELPER, harness_scripts, parse_harness_result
 from css_wpt_manifest import Case, classify, compare, read_cases, resource_status
 
 
@@ -131,7 +131,12 @@ class CssWptManifest(unittest.TestCase):
         markup = ('<script src="/resources/testharness.js"></script>'
                   '<script src="/resources/testharnessreport.js"></script>'
                   '<script>test(() => assert_true(1 < 2));</script>')
-        self.assertEqual(harness_scripts(markup), ['test(() => assert_true(1 < 2));'])
+        self.assertEqual(harness_scripts(markup), [(None, 'test(() => assert_true(1 < 2));')])
+        media = markup.replace('<script>test', f'<script type="text/javascript" src="{MEDIA_HELPER}"></script><script>test')
+        with self.assertRaises(ApiUnavailable):
+            harness_scripts(media)
+        self.assertEqual(harness_scripts(media, (MEDIA_HELPER,)),
+                         [(MEDIA_HELPER, ""), (None, 'test(() => assert_true(1 < 2));')])
         for invalid in (markup.replace('testharnessreport.js', 'other.js'),
                         markup + '<div id="testElement"></div>',
                         markup + '<script type="module">test(() => false);</script>',

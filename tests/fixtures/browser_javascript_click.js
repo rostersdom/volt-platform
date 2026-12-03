@@ -1,6 +1,7 @@
 var count = 0;
 var out = document.getElementById('out');
 var run = document.getElementById('run');
+var small = matchMedia('(width = 620px) and (height < 400px)');
 out.textContent = 'Ready🙂';
 run.addEventListener('click', function(e){e.preventDefault(); throw new Error('listener error');});
 function removed() { count += 100; }
@@ -9,7 +10,7 @@ function increment() {
         if (!CSS.supports('color', 'green') || CSS.supports('display', 'inline-grid')) throw new Error('CSS click');
     }
     count++;
-    out.textContent = 'Нажатий: ' + count + '🙂';
+    out.textContent = 'Нажатий: ' + count + (small.matches ? ' Small' : '') + '🙂';
 }
 run.addEventListener('click', removed);
 run.addEventListener('click', increment);

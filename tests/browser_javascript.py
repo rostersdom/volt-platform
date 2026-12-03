@@ -213,6 +213,32 @@ document.getElementById('out').textContent = 'Native CSS supports';
         self.assertEqual(rendered.stdout, self.render(self.html("loopback", "<p>Loopback works</p>")).stdout)
         self.assertNotEqual(rendered.stdout, disabled.stdout)
 
+    def test_match_media_matches_native_stylesheet_viewport(self):
+        page = self.html("match-media", '''<style>@media (width = 640px) and (height = 480px) {
+    #fallback { display: none }
+}</style><p id="fallback">Wrong viewport</p><p id="out">Fallback</p><script>
+var results = [
+    matchMedia('').matches, matchMedia('screen').matches, matchMedia('print').matches,
+    matchMedia('(width = 640px) and (height = 480px)').matches,
+    matchMedia('(height > 480px)').matches, matchMedia('invalid ), (min-width: 1in)').matches,
+    matchMedia('not ((width > 640px) or (orientation: portrait))').matches,
+    matchMedia('not (unknown-feature: value)').matches,
+    matchMedia({toString: function() {return '(aspect-ratio: 4 / 3)';}}).matches
+];
+if (window.matchMedia !== matchMedia || matchMedia.length !== 1 ||
+    results.join() !== [true,true,false,true,false,true,true,false,true].join()) throw new Error('media mismatch');
+var throws = false;
+try { matchMedia(); } catch (error) { throws = error instanceof TypeError; }
+if (!throws) throw new Error('missing argument');
+document.getElementById('out').textContent = 'Matched';
+</script>''')
+        expected = self.html("match-media-ref", "<p>Matched</p>")
+        for source in (page, expected):
+            run = subprocess.run([str(self.viewer), "--screenshot", str(source.with_suffix(".png")), "--js", str(source)],
+                                 env={"PATH": ""}, cwd=self.dir, text=True, capture_output=True, timeout=4, check=True)
+            self.assertEqual(run.stderr, "")
+        self.assertEqual(page.with_suffix(".png").read_bytes(), expected.with_suffix(".png").read_bytes())
+
     def test_relative_external_redirect_and_inline_scripts_share_document_order(self):
         routes = {
             "/dir/step.js?v=1&k=2": redirect("?final=1"),

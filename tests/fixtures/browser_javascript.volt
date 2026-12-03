@@ -41,7 +41,9 @@ unsafe fn verify_click_wire():
 unsafe fn expect_flow(page: ptr<BrowserPage>, expected: string):
     let i: i64 = 0
     let data: ptr<char> = expected as ptr<char>
-    if page.text_length != __volt_strlen(expected): panic("unexpected JS text length")
+    if page.text_length != __volt_strlen(expected):
+        print("JS flow byte count:", page.text_length, "expected:", expected, __volt_strlen(expected))
+        panic("unexpected JS text length")
     while i < page.text_length:
         if page.flow_text[i] != data[i]: panic("unexpected JS DOM text")
         i += 1
@@ -118,11 +120,12 @@ unsafe fn exercise_js(path: string, other: string, visual: bool) -> i64:
     if active.storage.js.notice != 1: panic("listener exception was not reported")
     if browser_reflow_page(&active, &candidate, BrowserViewport(620, 480)) != 0: panic("JS reflow failed")
     expect_flow(&active, "Нажатий: 1🙂RunHangNext")
+    if browser_reflow_page(&active, &candidate, BrowserViewport(620, 320)) != 0: panic("JS height-only reflow failed")
     click_label(&controls, &controller, &canvas, "Run")
-    expect_flow(&active, "Нажатий: 2🙂RunHangNext")
+    expect_flow(&active, "Нажатий: 2 Small🙂RunHangNext")
     click_button_background(&controls, &controller, &canvas)
     if active.storage.js.pid != 0 or active.storage.js.notice != 2: panic("looping click was not stopped")
-    expect_flow(&active, "Нажатий: 2🙂RunHangNext")
+    expect_flow(&active, "Нажатий: 2 Small🙂RunHangNext")
     if browser_controller_navigate_url(&controller, other) != 1: panic("second page failed")
     if active.storage.js.pid != 0 or candidate.storage.js.pid != 0: panic("old JS session remained alive")
     expect_flow(&active, "Plain")

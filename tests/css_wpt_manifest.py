@@ -308,7 +308,7 @@ def main():
     parser.add_argument("--report", type=Path, required=True, help="write the complete JSON report")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inventory", action="store_true", help="list all tests without rendering")
-    mode.add_argument("--quickjs-dir", type=Path, help="also diagnose the synchronous CSS.supports testharness family")
+    mode.add_argument("--quickjs-dir", type=Path, help="also diagnose synchronous CSS API testharness cases")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     args = parser.parse_args()
     root = args.wpt.resolve()
@@ -343,8 +343,9 @@ def main():
         modules[module][status] += 1
         totals[status] += 1
         tests.append({"url": case.url, "type": case.kind, "status": status, "reason": reason, **details})
-    report = {"schema": 3, "wpt_revision": REVISION, "css_manifest_sha256": CSS_MANIFEST_SHA256,
-              "viewport": VIEWPORT, "inventory_only": args.inventory, "css_supports_testharness": bool(args.quickjs_dir),
+    report = {"schema": 4, "wpt_revision": REVISION, "css_manifest_sha256": CSS_MANIFEST_SHA256,
+               "viewport": VIEWPORT, "inventory_only": args.inventory, "css_supports_testharness": bool(args.quickjs_dir),
+               "mediaqueries_testharness": bool(args.quickjs_dir),
               "total": len(cases), "by_type": Counter(case.kind for case in cases),
               "results": totals, "modules": modules, "tests": tests}
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

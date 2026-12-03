@@ -39,6 +39,8 @@ struct BrowserJs:
     targets: [64]i64
     text: ptr<CssTextOverrides>
     notice: i64
+    viewport_width: i64
+    viewport_height: i64
 
 struct BrowserJsDocument:
     source: string
@@ -320,7 +322,9 @@ unsafe fn browser_worker_spawn_extra(name: string, input: i64, argument: string,
     args[0] = name as ptr<char>
     if argument != "": args[1] = argument as ptr<char>
     if extra != "": args[2] = extra as ptr<char>
-    let env: [1]ptr<char>
+    let env: [2]ptr<char>
+    # Old workers still get their original flag; only new workers use this capability.
+    if extra == "--css-supports-v1": env[0] = "VOLT_JS_MEDIA_QUERIES=1" as ptr<char>
     let pair: [2]i32
     let status: i64 = __volt_js_socketpair(&pair[0])
     if status < 0: return status
@@ -380,7 +384,7 @@ unsafe fn browser_js_read_reply(js: ptr<BrowserJs>, time: ptr<HttpTransfer>, rep
         if not browser_js_read(js, data, size, time): return -5
         if length >= 0: return browser_js_parse_reply(js, data, size, reply)
         if probe == BROWSER_JS_CSS_QUERIES: return -7
-        let answer: i64 = browser_js_css_probe(data, size)
+        let answer: i64 = browser_js_css_probe(js, data, size)
         if answer < 0: return answer
         if not browser_js_send(js, (&answer) as ptr<char>, 8, time): return -5
     return -7
@@ -388,14 +392,22 @@ unsafe fn browser_js_read_reply(js: ptr<BrowserJs>, time: ptr<HttpTransfer>, rep
 # CSS probes use a negative size; old workers still speak the unchanged reply format.
 fn browser_js_reply_size(length: i64) -> i64:
     if length >= 16 and length <= BROWSER_JS_REPLY_LIMIT: return length
-    if length <= -9 and length >= 0 - (8 + BROWSER_JS_CSS_BYTES): return 0 - length
+    if length <= -8 and length >= 0 - (8 + BROWSER_JS_CSS_BYTES): return 0 - length
     return -22
 
-unsafe fn browser_js_css_probe(data: ptr<char>, size: i64) -> i64:
+unsafe fn browser_js_css_probe(js: ptr<BrowserJs>, data: ptr<char>, size: i64) -> i64:
     let length: i64 = size - 8
     let property: i64 = (data as ptr<i64>)[0]
-    if property < -1 or property >= length or not browser_js_valid_text(data + 8, length): return -22
+    if property < -2 or (property != -2 and (length == 0 or property >= length)) or not browser_js_valid_text(data + 8, length): return -22
     data[size] = '\0'
+    if property == -2:
+        let nodes: Buffer<CssMediaNode>
+        defer buffer_free(&nodes)
+        let query: i64 = css_media_parse(data + 8, 0, length, &nodes, CSS_MEDIA_TRUE)
+        if query <= 0: return (query == CSS_MEDIA_TRUE) as i64
+        let states: [4096]i8  # CSS_MEDIA_LIMIT
+        css_media_evaluate(&nodes, &states[0], js.viewport_width, js.viewport_height)
+        return css_media_matches(&states[0], query) as i64
     return web_supports_api(data + 8, length, property)
 
 unsafe fn browser_js_parse_reply(js: ptr<BrowserJs>, data: ptr<char>, length: i64, reply: ptr<BrowserJsReply>) -> i64:
@@ -617,7 +629,7 @@ unsafe fn browser_js_poll_click(js: ptr<BrowserJs>, click: ptr<BrowserJsClick>, 
             return 1
         if not click.probe_ready:
             if click.probes == BROWSER_JS_CSS_QUERIES: return -7
-            click.probe_reply = browser_js_css_probe(click.frame.data as ptr<char>, size)
+            click.probe_reply = browser_js_css_probe(js, click.frame.data as ptr<char>, size)
             if click.probe_reply < 0: return click.probe_reply
             click.probe_ready = true
         let answer: ptr<u8> = (&click.probe_reply) as ptr<u8>

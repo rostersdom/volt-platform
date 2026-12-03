@@ -1,4 +1,4 @@
-"""Run the pinned, synchronous CSS.supports testharness family in a diagnostic worker."""
+"""Run pinned, synchronous CSS API testharness tests in a diagnostic worker."""
 from hashlib import sha256
 from html.parser import HTMLParser
 import json
@@ -11,8 +11,9 @@ from css_wpt import ROOT
 
 
 FIXTURES = ROOT / "tests" / "fixtures"
-API_PREFIX = "css/css-conditional/js/CSS-supports-"
+API_PREFIXES = ("css/css-conditional/js/CSS-supports-", "css/mediaqueries/")
 UPSTREAM = ("/resources/testharness.js", "/resources/testharnessreport.js")
+MEDIA_HELPER = "resources/matchmedia-utils.js"
 # QuickJS-NG v0.18.0 official amalgam, shared with the browser's modern worker.
 QUICKJS_SHA256 = {
     "quickjs.h": "6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de",
@@ -25,8 +26,9 @@ class ApiUnavailable(Exception):
 
 
 class HarnessMarkup(HTMLParser):
-    def __init__(self):
+    def __init__(self, resources):
         super().__init__()
+        self.resources = resources
         self.scripts = []
         self.current = None
 
@@ -41,9 +43,13 @@ class HarnessMarkup(HTMLParser):
             raise ApiUnavailable("requires document metadata or stylesheet loading")
         if tag != "script":
             return
-        if attrs and (len(attrs) != 1 or attrs[0][0] != "src" or attrs[0][1] not in UPSTREAM):
+        mime = (attributes.get("type") or "").strip().lower()
+        url = attributes.get("src")
+        if (any(name not in ("src", "type") for name in attributes) or
+                mime not in ("", "text/javascript", "application/javascript") or
+                ("src" in attributes and url not in (*UPSTREAM, *self.resources))):
             raise ApiUnavailable("requires a script type or resource outside this adapter")
-        self.current = (attrs[0][1] if attrs else None, [])
+        self.current = (url, [])
 
     def handle_startendtag(self, tag, attrs):
         if tag == "script":
@@ -61,17 +67,17 @@ class HarnessMarkup(HTMLParser):
             self.current = None
 
 
-def harness_scripts(markup):
-    parser = HarnessMarkup()
+def harness_scripts(markup, resources=()):
+    parser = HarnessMarkup(resources)
     parser.feed(markup)
     parser.close()
     if parser.current is not None or len(parser.scripts) < 3:
         raise ApiUnavailable("requires complete upstream harness and test scripts")
-    if tuple(url for url, _ in parser.scripts[:2]) != UPSTREAM or any(url is not None for url, _ in parser.scripts[2:]):
-        raise ApiUnavailable("requires the upstream harness before inline test scripts")
-    if any(code.strip() for _, code in parser.scripts[:2]):
+    if tuple(url for url, _ in parser.scripts[:2]) != UPSTREAM or any(url in UPSTREAM for url, _ in parser.scripts[2:]):
+        raise ApiUnavailable("requires the upstream harness before test scripts")
+    if any(code.strip() for url, code in parser.scripts if url is not None):
         raise ApiUnavailable("requires external harness scripts without alternate inline bodies")
-    return [code for _, code in parser.scripts[2:] if code]
+    return [(url, code) for url, code in parser.scripts[2:] if url or code]
 
 
 def parse_harness_result(text):
@@ -129,10 +135,11 @@ def run_api_cases(root, cases, binary):
     finish = binary.parent / "api-finish.js"
     finish.write_text("voltWptLoad();\n", encoding="utf-8")
     for case in cases:
-        if case.kind != "testharness" or not case.path.startswith(API_PREFIX):
+        if case.kind != "testharness" or not case.path.startswith(API_PREFIXES):
             continue
         key = (case.kind, case.url)
-        if case.url != "/" + case.path or case.extras.get("testdriver"):
+        if (case.url != "/" + case.path or case.extras.get("testdriver") or
+                any(part in Path(case.path).name for part in (".sub.", ".https."))):
             results[key] = "NOTRUN", "requires WPT server variants or testdriver", {}
             continue
         try:
@@ -141,12 +148,20 @@ def run_api_cases(root, cases, binary):
                 raise ValueError("test path is outside the pinned tree")
             if source.with_name(source.name + ".headers").exists():
                 raise ApiUnavailable("requires WPT response headers")
-            code = harness_scripts(source.read_text(encoding="utf-8"))
+            if source.suffix not in (".html", ".htm"):
+                raise ApiUnavailable("requires a script document outside this adapter")
+            resources = (MEDIA_HELPER,) if case.path.startswith("css/mediaqueries/") else ()
+            code = harness_scripts(source.read_text(encoding="utf-8"), resources)
             scripts = []
             name = sha256(case.url.encode()).hexdigest()
-            for index, script in enumerate(code):
-                path = binary.parent / f"{name}-{index}.js"
-                path.write_text(script, encoding="utf-8")
+            for index, (url, script) in enumerate(code):
+                if url:
+                    path = (source.parent / url).resolve(strict=True)
+                    if not path.is_relative_to(root):
+                        raise ValueError("script path is outside the pinned tree")
+                else:
+                    path = binary.parent / f"{name}-{index}.js"
+                    path.write_text(script, encoding="utf-8")
                 scripts.append(path)
             completed = subprocess.run([binary, FIXTURES / "css_wpt_api_boot.js", *upstream,
                                         FIXTURES / "css_wpt_api_report.js", *scripts, finish],

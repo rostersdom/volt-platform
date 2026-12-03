@@ -1551,7 +1551,12 @@ unsafe fn browser_reflow_page(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, v
     return browser_reflow_page_at(page, spare, view, WEB_ANIMATION_LIVE)
 
 unsafe fn browser_reflow_page_at(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, view: BrowserViewport, elapsed: i64) -> i64:
-    if not browser_reflow_needed(page, view): return 0
+    if view.width < 1 or view.width > 4096 or view.height < 1 or view.height > 4096: return -22
+    if not browser_reflow_needed(page, view):
+        if page.storage != (0 as ptr<BrowserPageStorage>):
+            page.storage.js.viewport_width = view.width
+            page.storage.js.viewport_height = view.height
+        return 0
     if page.storage == (0 as ptr<BrowserPageStorage>): return -22
     return browser_relayout_at(page, spare, view, page.storage.js.text, elapsed)
 
@@ -1599,6 +1604,8 @@ unsafe fn browser_relayout_at(page: ptr<BrowserPage>, spare: ptr<BrowserPage>, v
     spare.flow_text = buffer_data(&scratch.text)
     browser_apply_layout(page, &layout)
     page.layout_height = view.height
+    page.storage.js.viewport_width = view.width
+    page.storage.js.viewport_height = view.height
     return 0
 
 unsafe fn browser_prepare_page(source_buffer: ptr<ByteBuffer>, url: string, pixels: ptr<u32>, page: ptr<BrowserPage>) -> i64:
@@ -1719,6 +1726,8 @@ unsafe fn browser_prepare_document_with_peer(source_buffer: ptr<ByteBuffer>, url
     if page.storage != (0 as ptr<BrowserPageStorage>):
         let js: ptr<BrowserJs> = &page.storage.js
         browser_js_close(js)
+        js.viewport_width = view.width
+        js.viewport_height = view.height
         let doc: BrowserJsDocument = BrowserJsDocument(source, page.nodes, page.attributes, node_count)
         if page.scripts_enabled or page.visual: browser_policy_meta(&policy, source, page.nodes, page.attributes, node_count)
         if not load.xhtml and page.scripts_enabled and transfer != (0 as ptr<HttpTransfer>):

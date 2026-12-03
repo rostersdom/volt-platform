@@ -45,6 +45,8 @@ unsafe fn wpt_api_run() -> i64:
     let doc: BrowserJsDocument = BrowserJsDocument(source, &nodes[0], &attrs[0], parsed)
     let js: BrowserJs
     defer browser_js_close(&js)
+    js.viewport_width = 800
+    js.viewport_height = 600
     let deadline: i64 = http_deadline_after(5000)
     if deadline < 0: return deadline
     let time: HttpTransfer = HttpTransfer(deadline, 0 as ptr<i32>, 0, 0, false, false)
